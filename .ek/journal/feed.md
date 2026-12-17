@@ -10,3 +10,4 @@
 2026-12-17 | human | Interview check, deepseek-flash on litictactoe 0.1: 3/4, no penalties; missed hosting | n/a
 2026-12-17 | human + Claude | Seed checklist: hosting split from start/deploy, after the interview check | n/a
 2026-12-17 | human + Claude | AGENTS.md: direct pushes for approved changes, one PR per version | n/a
+2026-12-17 | human | Interview check after checklist split, deepseek-flash on litictactoe 0.1: 4/4, no penalties; 6 questions (also numeric targets and decision rights) | n/a
