@@ -3,9 +3,12 @@
 //!
 //! Per repository, ek keeps:
 //! - an internal network `ek-net-<id>`, with no route to the internet;
+//! - an ordinary network `ek-out-<id>` that only the sidecar joins (some
+//!   runtimes, like rootless Podman, cannot attach a container on their
+//!   default network to a second one);
 //! - a volume `ek-state-<id>` with the proxy's own copy of policy and ledger;
-//! - while the cage runs, a sidecar `ek-proxy-<id>` on both the default
-//!   network and the internal one. It holds the API key.
+//! - while the cage runs, a sidecar `ek-proxy-<id>` on both networks. It
+//!   holds the API key.
 //!
 //! The cage joins only the internal network. Its proxy settings point at the
 //! sidecar, and its model API settings point at the sidecar's `/model/` path
@@ -45,6 +48,7 @@ ENTRYPOINT [\"ek\", \"proxy\"]
 #[derive(Debug, PartialEq)]
 pub struct Names {
     pub network: String,
+    pub outside: String,
     pub volume: String,
     pub proxy: String,
 }
@@ -56,6 +60,7 @@ impl Names {
         let id = format!("{:08x}", h.finish() as u32);
         Self {
             network: format!("ek-net-{id}"),
+            outside: format!("ek-out-{id}"),
             volume: format!("ek-state-{id}"),
             proxy: format!("ek-proxy-{id}"),
         }
