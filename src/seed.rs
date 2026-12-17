@@ -40,7 +40,11 @@ pub fn plant(root: &Path, spec: Option<&str>) -> Result<(), String> {
     let config = format!(
         "# ek configuration for this repository. Not secret: versioned with the code.\n\
          # Secrets (API keys) never go here; ek reads them from the environment.\n\
-         seed_version = \"{}\"\n{spec_line}",
+         seed_version = \"{}\"\n{spec_line}\n\
+         # Model prices in US dollars per million tokens, used for the cost ledger\n\
+         # and the brake when the provider does not report the cost itself.\n\
+         # price_input_per_mtok = 0.0\n\
+         # price_output_per_mtok = 0.0\n",
         env!("CARGO_PKG_VERSION")
     );
     write(&ek.join("ek.toml"), &config)?;

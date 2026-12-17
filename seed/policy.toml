@@ -5,8 +5,11 @@
 # loop and asks the human. (Enforcement arrives in a later ek version.)
 
 [cost]
-# Maximum spend in US dollars. 0 means "not set": ek will ask.
+# Maximum spend in US dollars, per UTC day and per UTC month. 0 means "not set".
+# With no cap set, only the interview may call a model (it asks for the cap).
+# With a cap set, model prices must be set in .ek/ek.toml.
 cap_per_day = 0
+cap_per_month = 0
 
 [network]
 # Hosts the cage may reach. The model API is reached through ek's proxy,

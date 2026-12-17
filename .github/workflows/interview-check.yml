@@ -44,6 +44,10 @@ jobs:
             done
             echo
             echo "Score it against exercises/${{ inputs.exercise }}/evaluation.md"
+            echo
+            echo '```'
+            "$ek" cost
+            echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

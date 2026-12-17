@@ -26,6 +26,7 @@
 | `policy.toml` | human | cage rules, cost cap, what needs approval |
 | `ek.toml` | human | non-secret config: spec path, models, schedules |
 | `checklist.md` | supervisor | what every project must settle before coding |
+| `ledger.csv` | motor | one line per model call: tokens and cost |
 | `questions/` | loops ask, human answers | one file per question |
 | `journal/` | loops write | feed, daily summary, weekly article |
 | `loops/` | supervisor | one file per loop: purpose, trigger, instructions |

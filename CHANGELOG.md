@@ -2,6 +2,25 @@
 
 Each version's section becomes its GitHub release notes.
 
+## 0.0.3
+
+Cost ledger and brake: ek knows what it spends and stops at the cap.
+
+- Every model call is recorded in `.ek/ledger.csv`: time, purpose, model,
+  input and output tokens, cost in US dollars.
+- Cost comes from the provider when it reports it (OpenRouter), otherwise from
+  prices per million tokens in `.ek/ek.toml` (`price_input_per_mtok`,
+  `price_output_per_mtok`).
+- The brake checks `cap_per_day` and `cap_per_month` in `.ek/policy.toml`
+  (UTC days and months) before every call. With no cap set, only the
+  interview may call a model, since the interview is what asks for the cap.
+  With a cap set, prices are required.
+- `ek cost` shows spending today and this month against the caps.
+- Fix: running `ek interview` again no longer repeats questions it already
+  opened.
+
+Install: `cargo install ek`, or download a binary below.
+
 ## 0.0.2
 
 The interview: ek now asks only what the spec and the answers leave open.

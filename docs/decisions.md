@@ -2,6 +2,16 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · Cost from prices in `ek.toml`, provider figure first.**
+  DeepSeek reports tokens, not money, so `.ek/ek.toml` holds prices per
+  million tokens; when a provider reports the cost (OpenRouter), that figure
+  is used.
+- **2026-12-17 · With no cost cap, only the interview may call a model.** The
+  interview is what asks for the cap; everything else waits until it is set.
+  With a cap set, prices are required, or the brake could not count.
+- **2026-12-17 · Caps per UTC day and per UTC month.** Both optional; when both
+  are set, both apply.
+
 - **2026-12-17 · Releases follow the version in `Cargo.toml`.** A push to
   `main` that carries an untagged version builds binaries, tags, releases and
   publishes to crates.io. Merging a version's pull request is the approval.

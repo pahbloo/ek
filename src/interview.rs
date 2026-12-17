@@ -5,11 +5,13 @@
 //! Asking something the spec already settles is a failure too: unneeded
 //! questions cost human time.
 
+use crate::cost::{self, Usage};
 use crate::questions;
 use serde_json::{Value, json};
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 const ASKER: &str = "interview";
 
@@ -19,9 +21,34 @@ things every project must settle before coding. You ask the human only about che
 items that are still open. Asking about something the spec or an answered question \
 already settles is a mistake, because it wastes the human's time. Reply with JSON only.";
 
+/// What a model returned: the text and what it cost in tokens.
+pub struct Completion {
+    pub text: String,
+    pub usage: Usage,
+}
+
 /// A chat model. The real one calls an HTTP API; tests use a fake.
 pub trait Model {
-    fn complete(&self, system: &str, user: &str) -> Result<String, String>;
+    fn name(&self) -> &str;
+    fn complete(&self, system: &str, user: &str) -> Result<Completion, String>;
+}
+
+/// Reads an OpenAI-compatible chat completion response.
+/// `usage.cost` is OpenRouter's figure in US dollars, when present.
+pub fn parse_completion(v: &Value) -> Result<Completion, String> {
+    let text = v["choices"][0]["message"]["content"]
+        .as_str()
+        .ok_or_else(|| format!("model API response has no content: {v}"))?
+        .to_string();
+    let u = &v["usage"];
+    Ok(Completion {
+        text,
+        usage: Usage {
+            input_tokens: u["prompt_tokens"].as_u64().unwrap_or(0),
+            output_tokens: u["completion_tokens"].as_u64().unwrap_or(0),
+            reported_cost: u["cost"].as_f64(),
+        },
+    })
 }
 
 /// A model behind an OpenAI-compatible chat completions API
@@ -50,7 +77,11 @@ impl HttpModel {
 }
 
 impl Model for HttpModel {
-    fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+    fn name(&self) -> &str {
+        &self.model
+    }
+
+    fn complete(&self, system: &str, user: &str) -> Result<Completion, String> {
         let body = json!({
             "model": self.model,
             "messages": [
@@ -67,10 +98,7 @@ impl Model for HttpModel {
             .body_mut()
             .read_json()
             .map_err(|e| format!("model API response: {e}"))?;
-        v["choices"][0]["message"]["content"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| format!("model API response has no content: {v}"))
+        parse_completion(&v)
     }
 }
 
@@ -146,20 +174,38 @@ pub fn parse_reply(reply: &str) -> Result<Vec<Ask>, String> {
         .collect())
 }
 
-/// Runs the interview and returns the ids of the questions it opened.
-pub fn run(root: &Path, model: &dyn Model) -> Result<Vec<String>, String> {
+/// The result of an interview run.
+#[derive(Debug)]
+pub struct Outcome {
+    pub opened: Vec<String>,
+    pub cost: Option<f64>,
+}
+
+/// Runs the interview: checks the brake, asks the model, records the cost,
+/// and opens the questions.
+pub fn run(root: &Path, model: &dyn Model) -> Result<Outcome, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
     let spec_file = spec_path(root)?;
     let spec = fs::read_to_string(root.join(&spec_file))
         .map_err(|e| format!("spec '{spec_file}': {e}"))?;
     let checklist = fs::read_to_string(root.join(".ek/checklist.md"))
         .map_err(|e| format!(".ek/checklist.md: {e}"))?;
     let known = questions::summaries(root)?;
+    cost::check(root, cost::INTERVIEW, now)?;
     let reply = model.complete(SYSTEM, &build_prompt(&checklist, &spec, &known))?;
+    let spent = cost::record(root, cost::INTERVIEW, model.name(), &reply.usage, now)?;
+    let reply = reply.text;
     let mut ids = Vec::new();
     for ask in parse_reply(&reply)? {
-        let duplicate = known
-            .iter()
-            .any(|q| q.text.eq_ignore_ascii_case(&ask.question));
+        // Stored questions carry a "Checklist item:" line after the question,
+        // so compare with the first paragraph only.
+        let duplicate = known.iter().any(|q| {
+            let first = q.text.split("\n\n").next().unwrap_or("").trim();
+            first.eq_ignore_ascii_case(&ask.question)
+        });
         if duplicate {
             continue;
         }
@@ -170,7 +216,10 @@ pub fn run(root: &Path, model: &dyn Model) -> Result<Vec<String>, String> {
         };
         ids.push(questions::ask(root, ASKER, "human", &text)?);
     }
-    Ok(ids)
+    Ok(Outcome {
+        opened: ids,
+        cost: spent,
+    })
 }
 
 #[cfg(test)]
@@ -184,9 +233,20 @@ mod tests {
     }
 
     impl Model for Fake {
-        fn complete(&self, _system: &str, user: &str) -> Result<String, String> {
+        fn name(&self) -> &str {
+            "fake"
+        }
+
+        fn complete(&self, _system: &str, user: &str) -> Result<Completion, String> {
             *self.seen.borrow_mut() = user.to_string();
-            Ok(self.reply.clone())
+            Ok(Completion {
+                text: self.reply.clone(),
+                usage: Usage {
+                    input_tokens: 1000,
+                    output_tokens: 100,
+                    reported_cost: None,
+                },
+            })
         }
     }
 
@@ -243,8 +303,11 @@ mod tests {
                 .into(),
             seen: RefCell::new(String::new()),
         };
-        let ids = run(&d, &model).unwrap();
-        assert_eq!(ids, vec!["0002"]);
+        let out = run(&d, &model).unwrap();
+        assert_eq!(out.opened, vec!["0002"]);
+        assert_eq!(out.cost, None);
+        let ledger = fs::read_to_string(d.join(".ek/ledger.csv")).unwrap();
+        assert!(ledger.contains(",interview,fake,1000,100,"));
         assert!(model.seen.borrow().contains("Written in Go."));
         assert!(model.seen.borrow().contains("Which web framework?"));
     }
@@ -258,5 +321,47 @@ mod tests {
             seen: RefCell::new(String::new()),
         };
         assert!(run(&d, &model).is_err());
+    }
+
+    #[test]
+    fn brake_stops_the_call_before_the_model() {
+        let d = planted("brake");
+        fs::write(d.join(".ek/policy.toml"), "[cost]\ncap_per_day = 1\n").unwrap();
+        let model = Fake {
+            reply: "{\"questions\": []}".into(),
+            seen: RefCell::new(String::new()),
+        };
+        assert!(run(&d, &model).unwrap_err().contains("prices"));
+        assert!(model.seen.borrow().is_empty(), "model must not be called");
+    }
+
+    #[test]
+    fn reads_usage_and_reported_cost() {
+        let v = json!({
+            "choices": [{"message": {"content": "hi"}}],
+            "usage": {"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.0021}
+        });
+        let c = parse_completion(&v).unwrap();
+        assert_eq!(c.text, "hi");
+        assert_eq!(
+            c.usage,
+            Usage {
+                input_tokens: 12,
+                output_tokens: 3,
+                reported_cost: Some(0.0021)
+            }
+        );
+    }
+
+    #[test]
+    fn running_twice_does_not_repeat_questions() {
+        let d = planted("twice");
+        let model = Fake {
+            reply: "{\"questions\": [{\"item\": \"Framework\", \"question\": \"Which web framework?\"}]}"
+                .into(),
+            seen: RefCell::new(String::new()),
+        };
+        assert_eq!(run(&d, &model).unwrap().opened, vec!["0001"]);
+        assert!(run(&d, &model).unwrap().opened.is_empty());
     }
 }

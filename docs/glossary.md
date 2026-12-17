@@ -11,6 +11,7 @@
 | **Loop** | A process with a single, measurable purpose that runs agents again and again. Example: a bug loop, a docs loop. Always one loop per purpose. |
 | **Supervisor** | A loop that rewrites the instructions of other loops. A loop never rewrites its own instructions. At first, the supervisor is the human. |
 | **Policy** | The cage rules: network, mounts, cost cap, what needs approval. Lives in `.ek/policy.toml`; only a human changes it; its approved hash is kept outside the repository. |
+| **Ledger** | `.ek/ledger.csv`: one line per model call with tokens and cost. The brakes read it. |
 | **Brakes** | Automatic stop triggers (cost cap, open PR limit, merge conflicts) plus the manual stop. |
 | **Question** | A decision or piece of work a loop needs from a person, kept as a file in `.ek/questions/`. Has an assignee: a person or a role. |
 | **Backlog** | Work items in `.ek/backlog/`, one file each, ordered by the criteria the project chose. Value is set by a human (the PO), effort by the estimation loop. Planned for 0.0.6. |

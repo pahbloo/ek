@@ -68,6 +68,12 @@ ek questions --all
 | `EK_MODEL` | `deepseek-flash` (DeepSeek) or a provider's model id |
 | `EK_API_BASE` | `https://api.deepseek.com` for DeepSeek; defaults to OpenRouter |
 
+Costs go to `.ek/ledger.csv`; `ek cost` shows them against the caps in
+`.ek/policy.toml`. For providers that report tokens but not money (DeepSeek),
+put their prices per million tokens in `.ek/ek.toml` as
+`price_input_per_mtok` and `price_output_per_mtok`. Until a cap is set, only
+`ek interview` may call a model.
+
 To check it on the frozen exercise without your computer: add the
 `EK_API_KEY` repository secret, then Actions > Interview check > Run workflow.
 The run summary lists the questions; score them with
