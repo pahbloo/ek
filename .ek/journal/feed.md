@@ -5,3 +5,4 @@
 2026-12-16 | human + Claude | Checklist gains prioritization; backlog and estimation loop added to the roadmap | n/a
 2026-12-16 | human + Claude | License MIT OR Apache-2.0; CI and release workflows; first push to GitHub; tag v0.0.1 | n/a
 2026-12-17 | human + Claude | ek 0.0.1 released on GitHub and published on crates.io | n/a
+2026-12-17 | human + Claude | Monthly cost cap for developing ek set to 50 USD | n/a

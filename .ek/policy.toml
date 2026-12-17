@@ -7,6 +7,8 @@
 [cost]
 # Maximum spend in US dollars. 0 means "not set": ek will ask.
 cap_per_day = 0
+# Set by the human on 2026-12-17 (question 0003).
+cap_per_month = 50
 
 [network]
 # Hosts the cage may reach. The model API is reached through ek's proxy,
