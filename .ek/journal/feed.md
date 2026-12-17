@@ -9,3 +9,4 @@
 2026-12-17 | Claude | 0.0.2: `ek interview` (OpenAI-compatible API, ureq + serde_json), manual Actions workflow to run it on the exercise | n/a
 2026-12-17 | human | Interview check, deepseek-flash on litictactoe 0.1: 3/4, no penalties; missed hosting | n/a
 2026-12-17 | human + Claude | Seed checklist: hosting split from start/deploy, after the interview check | n/a
+2026-12-17 | human + Claude | AGENTS.md: direct pushes for approved changes, one PR per version | n/a

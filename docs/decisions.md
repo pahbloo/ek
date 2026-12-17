@@ -2,6 +2,11 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · Pull requests only where review adds something.** Changes the
+  human approved in conversation, docs and journal go straight to `main`; new
+  code or behavior goes through one pull request per roadmap version. Review
+  is human time, the main metric.
+
 - **2026-12-17 · Checklist splits "where it runs" from "how it is started".**
   First interview check (deepseek-flash, litictactoe spec 0.1) scored 3 of 4
   with no penalties: it asked framework, data and prioritization, and missed

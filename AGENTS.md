@@ -32,6 +32,17 @@ supervision with every ek version.
 - At the end, add one line to `.ek/journal/feed.md`:
   `YYYY-MM-DD | agent | what changed | cost if known`.
 
+## Pull requests or direct pushes
+
+- **Push directly to `main`:** changes the human already approved in
+  conversation, documentation, journal lines and answered questions. CI runs
+  on every push, so mistakes still show up.
+- **Open a pull request:** new code or behavior the human has not seen yet.
+- **One pull request per roadmap version**, never one per task.
+
+Review is human time, and human time is the main metric. Ask for it only
+where it adds something.
+
 ## Decision rights
 
 Agents decide alone: implementation details inside an existing module,
