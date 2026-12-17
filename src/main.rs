@@ -39,7 +39,7 @@ fn main() -> ExitCode {
             .and_then(|m| interview::run(root, &m))
             .map(|out| {
                 match out.opened.len() {
-                    0 => println!("Nothing to ask: the spec and the answers settle the checklist."),
+                    0 => println!("Nothing new to ask: the spec, the answers and the open questions cover the checklist."),
                     n => println!(
                         "Opened {n} question(s): {}. See 'ek questions'.",
                         out.opened.join(", ")
