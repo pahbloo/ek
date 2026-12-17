@@ -86,6 +86,27 @@ fn slug(text: &str) -> String {
     words.join("-")
 }
 
+/// What the interview needs to know about an existing question.
+pub struct Summary {
+    pub status: String,
+    pub text: String,
+    pub answer: String,
+}
+
+pub fn summaries(root: &Path) -> Result<Vec<Summary>, String> {
+    load_all(root)?
+        .into_iter()
+        .map(|q| {
+            let content = fs::read_to_string(&q.path).map_err(|e| e.to_string())?;
+            Ok(Summary {
+                status: q.status,
+                text: q.text,
+                answer: section(&content, "Answer"),
+            })
+        })
+        .collect()
+}
+
 /// Opens a question for `to` (a person or role; "human" when unspecified)
 /// and returns its id.
 pub fn ask(root: &Path, from: &str, to: &str, text: &str) -> Result<String, String> {

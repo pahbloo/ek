@@ -15,7 +15,7 @@ ek has two parts:
 - **The seed**: the minimal harness the motor plants with `ek init`. It is mostly
   text, and it grows into each project's own harness.
 
-Status: version 0.0.1. Only the seed and the question queue exist so far.
+Status: version 0.0.2. The seed, the question queue and the interview exist so far.
 See [docs/roadmap.md](docs/roadmap.md).
 
 ## Quick start

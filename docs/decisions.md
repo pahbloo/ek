@@ -2,6 +2,17 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · Model API: OpenAI-compatible chat completions.** One format
+  works with OpenRouter, DeepSeek and others; switching provider means changing
+  `EK_API_BASE`, `EK_API_KEY` and `EK_MODEL`. Default base: OpenRouter.
+- **2026-12-17 · Dependencies: ureq and serde_json.** Needed to call the model
+  API in 0.0.2. ureq is small and blocking (no async runtime) and builds cleanly
+  on Windows; reqwest was set aside as heavier.
+- **2026-12-17 · Real interview checks run in GitHub Actions.** A manual
+  workflow plants the seed in an empty folder with a frozen exercise spec and
+  runs the interview with the `EK_API_KEY` secret. Scoring against the
+  exercise's evaluation notes is manual for now.
+
 - **2026-12-16 · License: MIT OR Apache-2.0.** Users pick either. Apache-2.0
   gives an explicit patent grant; MIT keeps compatibility with GPLv2. The
   common choice in the Rust ecosystem.
