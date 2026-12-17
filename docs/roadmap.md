@@ -6,7 +6,7 @@ Each version proves one thing. A version is done when its check passes.
 | --- | --- | --- |
 | **0.0.1** | `ek init` plants the seed; question queue as files (`ask`, `questions`, `answer`), each question with an assignee (a person or role) | `cargo test` passes on Linux and Windows |
 | **0.0.2** | Interview (`ek interview`): a model compares the spec with `.ek/checklist.md` and opens questions only for what is missing. Model API compatible with OpenRouter; key from the environment | On the frozen exercise, it asks every missing item and nothing the spec settles (see the exercise's private evaluation) |
-| 0.0.3 | Cost ledger: every model call recorded in `.ek/ledger.csv`; cost cap brake | A run stops at the cap |
+| **0.0.3** | Cost ledger: every model call recorded in `.ek/ledger.csv`; cost cap brake | A run stops at the cap |
 | 0.0.4 | Cage: agents run in a container; repository mounted; key stays outside through the model proxy | An agent in the cage cannot read the key or reach a host outside the policy |
 | 0.0.5 | Policy hash kept outside the repository; loops stop on unapproved change | Editing `policy.toml` from the cage stops everything and opens a question |
 | 0.0.6 | First work loop (test, change, check), the journal feed, and the backlog in `.ek/backlog/` ordered by the criteria the project chose in its interview | A small task goes from question-free spec to merged change |

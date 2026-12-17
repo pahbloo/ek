@@ -3,6 +3,7 @@
 //! The motor is generic. It must never contain anything specific to one
 //! product or exercise. `tests/generic.rs` enforces this.
 
+mod cost;
 mod interview;
 mod questions;
 mod seed;
@@ -19,6 +20,7 @@ USAGE:
     ek interview                   Ask only what the spec and answers leave open
                                    (needs EK_API_KEY and EK_MODEL; EK_API_BASE
                                    defaults to https://openrouter.ai/api/v1)
+    ek cost                        Spending today and this month against the caps
     ek ask [--from <name>] [--to <name>] <text>
                                    Open a question for a person or role
     ek questions [--all] [--to <name>]
@@ -35,13 +37,26 @@ fn main() -> ExitCode {
         Some("init") => seed::plant(root, flag_value(&args, "--spec").as_deref()),
         Some("interview") => interview::HttpModel::from_env()
             .and_then(|m| interview::run(root, &m))
-            .map(|ids| match ids.len() {
-                0 => println!("Nothing to ask: the spec and the answers settle the checklist."),
-                n => println!(
-                    "Opened {n} question(s): {}. See 'ek questions'.",
-                    ids.join(", ")
-                ),
+            .map(|out| {
+                match out.opened.len() {
+                    0 => println!("Nothing to ask: the spec and the answers settle the checklist."),
+                    n => println!(
+                        "Opened {n} question(s): {}. See 'ek questions'.",
+                        out.opened.join(", ")
+                    ),
+                }
+                match out.cost {
+                    Some(c) => println!("Cost: {c:.4} USD (recorded in .ek/ledger.csv)."),
+                    None => println!("Cost unknown: set prices in .ek/ek.toml."),
+                }
             }),
+        Some("cost") => cost::report(
+            root,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+        ),
         Some("ask") => {
             let from = flag_value(&args, "--from").unwrap_or_else(|| "human".into());
             let to = flag_value(&args, "--to").unwrap_or_else(|| "human".into());

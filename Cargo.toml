@@ -1,6 +1,6 @@
 [package]
 name = "ek"
-version = "0.0.2"
+version = "0.0.3"
 edition = "2024"
 description = "Plants a self-improving harness (the seed) in a repository and runs its loops."
 license = "MIT OR Apache-2.0"
