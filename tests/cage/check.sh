@@ -28,6 +28,8 @@ CONFIG
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; exit 1; }
 
+"$ek" cage -- true && pass "the cage opens" || fail "the cage does not open"
+
 "$ek" cage -- sh -c 'env | grep -q sk-ci-very-secret && exit 1; exit 0' \
   && pass "the key is not visible in the cage" || fail "the key leaked into the cage"
 

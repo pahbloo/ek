@@ -79,13 +79,16 @@ pub struct Plan {
     pub interactive: bool,
 }
 
-/// Arguments that start the sidecar (on the runtime's default network).
+/// Arguments that start the sidecar on the outside network. It joins the
+/// internal network right after.
 pub fn proxy_args(p: &Plan) -> Vec<String> {
     let mut a: Vec<String> = vec![
         "run".into(),
         "-d".into(),
         "--name".into(),
         p.names.proxy.clone(),
+        "--network".into(),
+        p.names.outside.clone(),
     ];
     a.extend(volume(&p.repo.to_string_lossy(), "/repo"));
     a.extend(volume(&p.names.volume, "/state"));
@@ -206,21 +209,21 @@ pub fn find_runtime() -> Result<String, String> {
         })
 }
 
-fn ensure_network(rt: &str, name: &str) -> Result<(), String> {
+fn ensure_network(rt: &str, name: &str, internal: bool) -> Result<(), String> {
     if works(rt, &["network", "inspect", name]) {
         return Ok(());
     }
-    run(
-        rt,
-        &[
-            "network".into(),
-            "create".into(),
-            "--internal".into(),
-            name.into(),
-        ],
-    )
-    .map_err(|e| {
-        format!("{rt} cannot create an internal network, so ek will not open the cage: {e}")
+    let mut args: Vec<String> = vec!["network".into(), "create".into()];
+    if internal {
+        args.push("--internal".into());
+    }
+    args.push(name.into());
+    run(rt, &args).map_err(|e| {
+        if internal {
+            format!("{rt} cannot create an internal network, so ek will not open the cage: {e}")
+        } else {
+            e
+        }
     })
 }
 
@@ -291,7 +294,8 @@ pub fn run_cage(root: &Path, command: Vec<String>) -> Result<i32, String> {
     let repo = host_path(root)?;
     let runtime = find_runtime()?;
     let names = Names::for_repo(&repo);
-    ensure_network(&runtime, &names.network)?;
+    ensure_network(&runtime, &names.network, true)?;
+    ensure_network(&runtime, &names.outside, false)?;
     ensure_volume(&runtime, &names.volume)?;
     let plan = Plan {
         proxy_image: ensure_proxy_image(&runtime)?,
@@ -381,7 +385,13 @@ mod tests {
             .map(|w| &w[1])
             .collect();
         assert_eq!(nets, vec![&p.names.network]);
-        assert!(!proxy_args(&p).contains(&"--network".to_string()));
+        let proxy = proxy_args(&p);
+        let proxy_nets: Vec<&String> = proxy
+            .windows(2)
+            .filter(|w| w[0] == "--network")
+            .map(|w| &w[1])
+            .collect();
+        assert_eq!(proxy_nets, vec![&p.names.outside]);
         assert_eq!(args[args.len() - 2..], ["opencode", "run"]);
     }
 
