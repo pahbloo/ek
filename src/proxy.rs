@@ -9,6 +9,11 @@
 //! - **Allowlist tunnel.** `CONNECT host:port` (what `HTTPS_PROXY` clients
 //!   send) opens a tunnel only to hosts in `[network] allow` of
 //!   `.ek/policy.toml`. Everything else is refused.
+//!
+//! The cage can write to the repository, so the proxy does not trust the
+//! repository's policy or ledger while it runs. At start it copies them into
+//! its own state directory, which the cage cannot see, and decides from that
+//! copy. Calls are also appended to the repository ledger, for people to read.
 
 use crate::cost::{self, Usage};
 use serde_json::Value;
@@ -31,6 +36,8 @@ const MAX_BODY: usize = 32 * 1024 * 1024;
 pub struct Config {
     /// Repository root, mounted in the sidecar.
     pub root: PathBuf,
+    /// The proxy's own copy of policy, prices and ledger, out of the cage's reach.
+    pub state: PathBuf,
     /// Real model API base, e.g. `https://api.deepseek.com`.
     pub upstream: String,
     /// Real API key. Lives only in the sidecar.
@@ -45,8 +52,12 @@ impl Config {
             .trim_end_matches('/')
             .to_string();
         let root = PathBuf::from(std::env::var("EK_REPO").unwrap_or_else(|_| ".".into()));
+        let state = std::env::var("EK_STATE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| root.clone());
         Ok(Self {
             root,
+            state,
             upstream,
             key,
         })
@@ -60,8 +71,32 @@ fn now() -> u64 {
         .unwrap_or(0)
 }
 
+/// Copies the policy and prices (always) and the ledger (only the first
+/// time) from the repository into the proxy's state directory.
+pub fn snapshot(config: &Config) -> Result<(), String> {
+    if config.state == config.root {
+        return Ok(());
+    }
+    let to = config.state.join(".ek");
+    fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for file in ["policy.toml", "ek.toml", "ledger.csv"] {
+        let from = config.root.join(".ek").join(file);
+        let dest = to.join(file);
+        if file == "ledger.csv" && dest.exists() {
+            continue;
+        }
+        if from.exists() {
+            fs::copy(&from, &dest).map_err(|e| format!("{}: {e}", from.display()))?;
+        } else if file != "ledger.csv" {
+            let _ = fs::remove_file(&dest);
+        }
+    }
+    Ok(())
+}
+
 /// Serves forever on `addr` (e.g. `0.0.0.0:8080`).
 pub fn serve(addr: &str, config: Config) -> Result<(), String> {
+    snapshot(&config)?;
     let listener = TcpListener::bind(addr).map_err(|e| format!("bind {addr}: {e}"))?;
     eprintln!(
         "ek proxy listening on {addr}, model API {}",
@@ -208,7 +243,7 @@ fn tunnel(
         Some((h, p)) => (h.trim_matches(['[', ']']).to_string(), p.to_string()),
         None => (req.target.clone(), "443".to_string()),
     };
-    if port != "443" || !host_allowed(&host, &allowed_hosts(&config.root)) {
+    if port != "443" || !host_allowed(&host, &allowed_hosts(&config.state)) {
         let msg = format!(
             "{host}:{port} is not allowed by [network] allow in .ek/policy.toml (only port 443)"
         );
@@ -335,7 +370,7 @@ const DROP_RESPONSE: &[&str] = &[
 
 fn model(req: Request, mut out: TcpStream, config: &Config) -> Result<(), String> {
     let at = now();
-    if let Err(e) = cost::check(&config.root, PURPOSE, at) {
+    if let Err(e) = cost::check(&config.state, PURPOSE, at) {
         respond(&mut out, 429, "Too Many Requests", &e).map_err(|e| e.to_string())?;
         return Err(e);
     }
@@ -413,7 +448,13 @@ fn model(req: Request, mut out: TcpStream, config: &Config) -> Result<(), String
     // Record before closing, so the call is in the ledger by the time the
     // client sees the end of the response.
     let recorded = if status.is_success() {
-        cost::record(&config.root, PURPOSE, &model_name, &meter.usage, at).map(|_| ())
+        cost::record(&config.state, PURPOSE, &model_name, &meter.usage, at).and_then(|_| {
+            if config.root == config.state {
+                Ok(())
+            } else {
+                cost::record(&config.root, PURPOSE, &model_name, &meter.usage, at).map(|_| ())
+            }
+        })
     } else {
         Ok(())
     };
@@ -512,6 +553,7 @@ mod tests {
         let addr = l.local_addr().unwrap().to_string();
         let config = Arc::new(Config {
             root: root.to_path_buf(),
+            state: root.to_path_buf(),
             upstream,
             key: "real-key".into(),
         });
@@ -600,5 +642,36 @@ mod tests {
         assert!(port.starts_with("HTTP/1.1 403"), "{port}");
         let other = raw(&addr, "GET http://example.com/ HTTP/1.1\r\n\r\n");
         assert!(other.starts_with("HTTP/1.1 403"), "{other}");
+    }
+
+    #[test]
+    fn decisions_come_from_the_snapshot_not_the_repository() {
+        let repo = cage_repo("proxy-snap-repo", "[cost]\ncap_per_day = 1.5\n");
+        let state = crate::questions::tests::temp_dir("proxy-snap-state");
+        let config = Config {
+            root: repo.clone(),
+            state: state.clone(),
+            upstream: String::new(),
+            key: String::new(),
+        };
+        snapshot(&config).unwrap();
+        // The cage rewrites the repository's policy and wipes its ledger...
+        fs::write(repo.join(".ek/policy.toml"), "[cost]\ncap_per_day = 1000\n").unwrap();
+        fs::write(repo.join(".ek/ledger.csv"), "").unwrap();
+        // ...but the proxy still reads its own copy.
+        assert_eq!(cost::read_caps(&state).per_day, Some(1.5));
+        // A restart refreshes policy and prices but keeps the proxy's ledger.
+        fs::write(
+            state.join(".ek/ledger.csv"),
+            "time,purpose,model,input_tokens,output_tokens,cost_usd\n1,agent,m,1,1,9\n",
+        )
+        .unwrap();
+        snapshot(&config).unwrap();
+        assert_eq!(cost::read_caps(&state).per_day, Some(1000.0));
+        assert!(
+            fs::read_to_string(state.join(".ek/ledger.csv"))
+                .unwrap()
+                .contains(",9")
+        );
     }
 }
