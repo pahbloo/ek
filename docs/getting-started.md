@@ -21,14 +21,19 @@ curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 
 ek 0.0.1 needs Rust 1.85 or newer (edition 2024) and no other dependency.
 
-## 2. Create the repository
+## 2. Get the code
 
 ```sh
+git clone https://github.com/pahbloo/ek
 cd ek
-git init
-git add .
-git commit -m "ek 0.0.1: seed planting and question queue"
 ```
+
+Or install the latest version directly: `cargo install --git https://github.com/pahbloo/ek`.
+
+CI runs `fmt`, `clippy` and the tests on Linux, Windows and macOS for every
+push and pull request. Pushing a tag `vX.Y.Z` builds release binaries and
+publishes to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret and a license
+in `Cargo.toml`).
 
 ## 3. Build and test version 0.0.1
 

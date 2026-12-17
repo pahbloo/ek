@@ -4,6 +4,7 @@ version = "0.0.1"
 edition = "2024"
 description = "Plants a self-improving harness (the seed) in a repository and runs its loops."
 readme = "README.md"
+repository = "https://github.com/pahbloo/ek"
 
 [dependencies]
 # None on purpose. Add a dependency only when a task needs it (YAGNI).
