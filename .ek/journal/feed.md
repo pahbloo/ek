@@ -7,3 +7,5 @@
 2026-12-17 | human + Claude | ek 0.0.1 released on GitHub and published on crates.io | n/a
 2026-12-17 | human + Claude | Monthly cost cap for developing ek set to 50 USD | n/a
 2026-12-17 | Claude | 0.0.2: `ek interview` (OpenAI-compatible API, ureq + serde_json), manual Actions workflow to run it on the exercise | n/a
+2026-12-17 | human | Interview check, deepseek-flash on litictactoe 0.1: 3/4, no penalties; missed hosting | n/a
+2026-12-17 | human + Claude | Seed checklist: hosting split from start/deploy, after the interview check | n/a

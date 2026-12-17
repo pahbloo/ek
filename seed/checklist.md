@@ -9,7 +9,9 @@ Ask only about the items that are still open.
 - [ ] Scope: what is explicitly out of scope
 - [ ] Language
 - [ ] Framework and main libraries
-- [ ] Where it runs: deploy target and how it is started
+- [ ] Where it runs: the server or hosting provider (a container format or
+      a start command does not settle this)
+- [ ] How it is started and deployed
 - [ ] Data: what is stored, and where
 - [ ] Acceptance: how a milestone is verified
 - [ ] Cost cap: maximum spend per day or per run
