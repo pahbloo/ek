@@ -4,3 +4,4 @@
 2026-12-16 | human + Claude | Questions gain an assignee; roadmap and decisions record company management as a future seed variant and second exercise | n/a
 2026-12-16 | human + Claude | Checklist gains prioritization; backlog and estimation loop added to the roadmap | n/a
 2026-12-16 | human + Claude | License MIT OR Apache-2.0; CI and release workflows; first push to GitHub; tag v0.0.1 | n/a
+2026-12-17 | human + Claude | ek 0.0.1 released on GitHub and published on crates.io | n/a
