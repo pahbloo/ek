@@ -1,0 +1,4 @@
+/target
+# Local secrets and machine config never enter the repo.
+.env
+*.local.toml

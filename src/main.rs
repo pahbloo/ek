@@ -1,0 +1,90 @@
+//! ek: the motor.
+//!
+//! The motor is generic. It must never contain anything specific to one
+//! product or exercise. `tests/generic.rs` enforces this.
+
+mod questions;
+mod seed;
+
+use std::env;
+use std::path::Path;
+use std::process::ExitCode;
+
+const HELP: &str = "\
+ek - plants a self-improving harness in a repository
+
+USAGE:
+    ek init [--spec <path>]        Plant the seed in the current repository
+    ek ask [--from <name>] [--to <name>] <text>
+                                   Open a question for a person or role
+    ek questions [--all] [--to <name>]
+                                   List open questions (--all includes answered)
+    ek answer <id> [text]          Answer a question (reads a line if no text)
+    ek version                     Print the version
+    ek help                        Print this help
+";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let root = Path::new(".");
+    let result = match args.first().map(String::as_str) {
+        Some("init") => seed::plant(root, flag_value(&args, "--spec").as_deref()),
+        Some("ask") => {
+            let from = flag_value(&args, "--from").unwrap_or_else(|| "human".into());
+            let to = flag_value(&args, "--to").unwrap_or_else(|| "human".into());
+            let text = positional(&args[1..], &["--from", "--to"]).join(" ");
+            questions::ask(root, &from, &to, &text).map(|id| println!("Opened question {id}."))
+        }
+        Some("questions") => questions::list(
+            root,
+            args.iter().any(|a| a == "--all"),
+            flag_value(&args, "--to").as_deref(),
+        ),
+        Some("answer") => {
+            let rest = positional(&args[1..], &[]);
+            match rest.split_first() {
+                Some((id, text)) => questions::answer(root, id, &text.join(" ")),
+                None => Err("usage: ek answer <id> [text]".into()),
+            }
+        }
+        Some("version") | Some("--version") | Some("-V") => {
+            println!("ek {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Some("help") | Some("--help") | Some("-h") | None => {
+            print!("{HELP}");
+            Ok(())
+        }
+        Some(other) => Err(format!("unknown command '{other}'. Run 'ek help'.")),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Value after a flag, e.g. `--spec path`.
+fn flag_value(args: &[String], flag: &str) -> Option<String> {
+    args.iter()
+        .position(|a| a == flag)
+        .and_then(|i| args.get(i + 1).cloned())
+}
+
+/// Arguments that are not flags nor values of the given value-taking flags.
+fn positional(args: &[String], value_flags: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut skip = false;
+    for a in args {
+        if skip {
+            skip = false;
+        } else if value_flags.contains(&a.as_str()) {
+            skip = true;
+        } else if !a.starts_with("--") {
+            out.push(a.clone());
+        }
+    }
+    out
+}

@@ -1,0 +1,5 @@
+# Feed
+
+2026-12-16 | human + Claude | Repository created: motor 0.0.1 (seed planting, question queue), docs, frozen exercise spec | n/a
+2026-12-16 | human + Claude | Questions gain an assignee; roadmap and decisions record company management as a future seed variant and second exercise | n/a
+2026-12-16 | human + Claude | Checklist gains prioritization; backlog and estimation loop added to the roadmap | n/a

@@ -1,0 +1,22 @@
+# Isolation policy for this repository.
+#
+# Only a human changes this file. When a human approves it, ek stores its hash
+# OUTSIDE the repository. If the file changes without approval, ek stops every
+# loop and asks the human. (Enforcement arrives in a later ek version.)
+
+[cost]
+# Maximum spend in US dollars. 0 means "not set": ek will ask.
+cap_per_day = 0
+
+[network]
+# Hosts the cage may reach. The model API is reached through ek's proxy,
+# so the API key never enters the cage.
+allow = []
+
+[mounts]
+# Host paths mounted into the cage besides the repository itself.
+extra = []
+
+[human]
+# Changes that always stop and wait for a human.
+requires_approval = ["architecture", "security", "public interfaces", "policy", "goal"]

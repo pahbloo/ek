@@ -1,0 +1,37 @@
+# Decisions
+
+Newest first. Each entry: date, decision, why.
+
+- **2026-12-16 · Prioritization is decided per project.** The seed does not
+  impose a method (WSJF, value over effort, fixed order). The checklist has a
+  prioritization item, so the interview asks who sets value, how items are
+  ordered and how effort is estimated, unless the spec already says. Whatever
+  the method, each backlog field has one owner: value belongs to a human,
+  effort to the estimation loop. Effort is estimated in money and time, so it
+  can be checked against the cost ledger.
+
+- **2026-12-16 · Company management is a seed variant, not part of the motor.**
+  ek will not manage a company directly. A future seed variant will help a
+  repository build a management system (work orders, client projects,
+  outsourcing, team changes) whose automations assign work to people.
+  Why: company and people data (hiring, evaluations, clients) must not live in
+  a git repository that every agent and collaborator can read; it belongs in
+  the generated system's database, with access control per person. The
+  repository keeps only the code and the rules of how the company works.
+  Order: after 0.1.0, as the second exercise.
+- **2026-12-16 · Questions have an assignee.** A question goes to a person or
+  role, not always to "the human". Cheap now; it lets loops hand work to
+  specific people later. Default assignee: `human`.
+
+- **2026-12-16 · Name: ek.** Two letters, easy to type with both hands, free on
+  the crates.io index on this date. Leaven/sourdough names were set aside:
+  common among scaffolding projects.
+- **2026-12-16 · Motor and seed get their own repository from the start.** The
+  first product is given to it as an exercise, so the motor stays generic by
+  structure, and the exercise can be repeated to measure each seed version.
+- **2026-12-16 · Motor in Rust.** One binary, installable with cargo.
+- **2026-12-16 · Zero dependencies in 0.0.1.** Nothing needed them yet.
+- **2026-12-16 · Questions are Markdown files.** Any tool can read and answer
+  them; the same file is shown in the terminal now and in the journal later.
+- **2026-12-16 · Main metric: human supervision hours** a new project needs in
+  its first weeks. It must drop with each ek version.
