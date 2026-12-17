@@ -63,9 +63,9 @@ ek questions --all
 
 | Variable | Example |
 | --- | --- |
-| `EK_API_KEY` | your OpenRouter key (never commit it) |
-| `EK_MODEL` | `deepseek/deepseek-chat` |
-| `EK_API_BASE` | optional; defaults to `https://openrouter.ai/api/v1` |
+| `EK_API_KEY` | your provider's key (never commit it) |
+| `EK_MODEL` | `deepseek-flash` (DeepSeek) or a provider's model id |
+| `EK_API_BASE` | `https://api.deepseek.com` for DeepSeek; defaults to OpenRouter |
 
 To check it on the frozen exercise without your computer: add the
 `EK_API_KEY` repository secret, then Actions > Interview check > Run workflow.

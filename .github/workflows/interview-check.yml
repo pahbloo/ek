@@ -2,17 +2,17 @@ name: Interview check
 
 # Runs the interview on a frozen exercise with a real model.
 # Start it by hand: Actions > Interview check > Run workflow.
-# Needs the repository secret EK_API_KEY (an OpenRouter key, or another
-# OpenAI-compatible provider's key together with the api_base input).
+# Needs the repository secret EK_API_KEY: a key for the provider in api_base
+# (DeepSeek by default; any OpenAI-compatible provider works).
 on:
   workflow_dispatch:
     inputs:
       model:
         description: Model id (as the provider names it)
-        default: deepseek/deepseek-chat
+        default: deepseek-flash
       api_base:
         description: OpenAI-compatible API base URL
-        default: https://openrouter.ai/api/v1
+        default: https://api.deepseek.com
       exercise:
         description: Exercise folder under exercises/
         default: litictactoe

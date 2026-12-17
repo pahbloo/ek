@@ -38,7 +38,7 @@ impl HttpModel {
     pub fn from_env() -> Result<Self, String> {
         let key = env::var("EK_API_KEY").map_err(|_| "EK_API_KEY is not set".to_string())?;
         let model = env::var("EK_MODEL")
-            .map_err(|_| "EK_MODEL is not set (e.g. deepseek/deepseek-chat)".to_string())?;
+            .map_err(|_| "EK_MODEL is not set (e.g. deepseek-flash)".to_string())?;
         let base =
             env::var("EK_API_BASE").unwrap_or_else(|_| "https://openrouter.ai/api/v1".into());
         Ok(Self {
