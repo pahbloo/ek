@@ -2,6 +2,10 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-16 · License: MIT OR Apache-2.0.** Users pick either. Apache-2.0
+  gives an explicit patent grant; MIT keeps compatibility with GPLv2. The
+  common choice in the Rust ecosystem.
+
 - **2026-12-16 · Prioritization is decided per project.** The seed does not
   impose a method (WSJF, value over effort, fixed order). The checklist has a
   prioritization item, so the interview asks who sets value, how items are

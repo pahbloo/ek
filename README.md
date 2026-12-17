@@ -38,3 +38,12 @@ To develop ek itself, start with [docs/getting-started.md](docs/getting-started.
 - [docs/roadmap.md](docs/roadmap.md): versions and what each one proves
 - [docs/decisions.md](docs/decisions.md): decisions taken and why
 - [exercises/](exercises/): fixed exercises that measure the seed
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
+[MIT license](LICENSE-MIT), at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in ek by you, as defined in the Apache-2.0 license, shall be dual
+licensed as above, without any additional terms or conditions.
