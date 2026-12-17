@@ -6,9 +6,9 @@ lives in `.ek/`, next to the code. Read this file first, then `.ek/goal.md`.
 ## Before writing code
 
 1. Read the spec (path in `.ek/ek.toml`) and `.ek/goal.md`.
-2. Compare them with `.ek/checklist.md`. For every item the spec and the
-   answered questions do not settle, open a question:
-   `ek ask --from interview "<question>"`.
+2. Make sure the interview ran (`ek interview`): it compares the spec with
+   `.ek/checklist.md` and opens questions for what is missing. If you find
+   another unsettled item, open a question: `ek ask --from agent "<question>"`.
 3. Do not ask about anything the spec already says. Unneeded questions cost
    human time, and human time is the main metric.
 4. Do not guess an answer to an open question. Wait, or work on something the

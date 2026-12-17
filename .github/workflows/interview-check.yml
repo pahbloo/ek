@@ -1,0 +1,51 @@
+name: Interview check
+
+# Runs the interview on a frozen exercise with a real model.
+# Start it by hand: Actions > Interview check > Run workflow.
+# Needs the repository secret EK_API_KEY: a key for the provider in api_base
+# (DeepSeek by default; any OpenAI-compatible provider works).
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: Model id (as the provider names it)
+        default: deepseek-flash
+      api_base:
+        description: OpenAI-compatible API base URL
+        default: https://api.deepseek.com
+      exercise:
+        description: Exercise folder under exercises/
+        default: litictactoe
+
+jobs:
+  interview:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - name: Run a round's interview in an empty repository
+        env:
+          EK_API_KEY: ${{ secrets.EK_API_KEY }}
+          EK_MODEL: ${{ inputs.model }}
+          EK_API_BASE: ${{ inputs.api_base }}
+        run: |
+          ek="$PWD/target/release/ek"
+          mkdir -p "$RUNNER_TEMP/round" && cd "$RUNNER_TEMP/round"
+          cp "$GITHUB_WORKSPACE/exercises/${{ inputs.exercise }}/spec.md" SPEC.md
+          "$ek" init --spec SPEC.md
+          "$ek" interview
+          {
+            echo "## Questions asked (model: ${{ inputs.model }})"
+            echo
+            for f in .ek/questions/0*.md; do
+              [ -e "$f" ] || continue
+              echo "- $(sed -n '/^# Question/,/^# Answer/p' "$f" | sed '1d;$d' | tr '\n' ' ')"
+            done
+            echo
+            echo "Score it against exercises/${{ inputs.exercise }}/evaluation.md"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: interview-questions
+          path: ${{ runner.temp }}/round/.ek/questions/

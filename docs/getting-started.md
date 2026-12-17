@@ -19,7 +19,7 @@ Linux or WSL:
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
 ```
 
-ek 0.0.1 needs Rust 1.85 or newer (edition 2024) and no other dependency.
+ek needs Rust 1.85 or newer (edition 2024).
 
 ## 2. Get the code
 
@@ -35,7 +35,7 @@ push and pull request. Pushing a tag `vX.Y.Z` builds release binaries and
 publishes to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret and a license
 in `Cargo.toml`).
 
-## 3. Build and test version 0.0.1
+## 3. Build and test
 
 ```sh
 cargo build --release
@@ -57,7 +57,22 @@ ek answer 1 "A single VPS with Podman"
 ek questions --all
 ```
 
-## 4. Answer ek's own open questions
+## 4. Run the interview
+
+`ek interview` calls a model through any OpenAI-compatible API. Set:
+
+| Variable | Example |
+| --- | --- |
+| `EK_API_KEY` | your provider's key (never commit it) |
+| `EK_MODEL` | `deepseek-flash` (DeepSeek) or a provider's model id |
+| `EK_API_BASE` | `https://api.deepseek.com` for DeepSeek; defaults to OpenRouter |
+
+To check it on the frozen exercise without your computer: add the
+`EK_API_KEY` repository secret, then Actions > Interview check > Run workflow.
+The run summary lists the questions; score them with
+`exercises/litictactoe/evaluation.md`.
+
+## 5. Answer ek's own open questions
 
 ek develops itself with its own harness. Its first questions are waiting:
 
@@ -67,7 +82,7 @@ ek questions
 
 Answer them with `ek answer <id>` or by editing the files in `.ek/questions/`.
 
-## 5. Start the first agent session
+## 6. Start an agent session
 
 Use **Claude Code** in the repository folder. It reads `CLAUDE.md`, which
 loads `AGENTS.md`. Any agent that reads `AGENTS.md` works the same way
@@ -78,15 +93,15 @@ until then, do not run agents unattended.
 
 First prompt:
 
-> Read AGENTS.md, docs/glossary.md and docs/roadmap.md. Plan version 0.0.2
-> (the interview) as a list of small tasks, each with its test. Do not write
+> Read AGENTS.md, docs/glossary.md and docs/roadmap.md. Plan the next version in
+> docs/roadmap.md as a list of small tasks, each with its test. Do not write
 > code yet. Open questions with `cargo run -- ask --from agent` for every
 > decision that AGENTS.md says belongs to a human, such as which HTTP client
 > dependency to use.
 
 Then answer the questions, approve the plan, and give it one task per session.
 
-## 6. You are the supervisor
+## 7. You are the supervisor
 
 Until the supervisor loop exists (0.0.7), you are it. After each session:
 
