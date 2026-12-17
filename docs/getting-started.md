@@ -79,7 +79,29 @@ To check it on the frozen exercise without your computer: add the
 The run summary lists the questions; score them with
 `exercises/litictactoe/evaluation.md`.
 
-## 5. Answer ek's own open questions
+## 5. Run an agent in the cage
+
+`ek cage -- <command>` runs a command in a container that cannot see your API
+key and cannot reach the internet except through ek. It needs WSL containers
+(`wslc`, built into Windows 11 with `wsl --update`), Podman or Docker.
+
+1. Set a cost cap in `.ek/policy.toml` and prices in `.ek/ek.toml`: the cage
+   cannot call the model without them.
+2. List the hosts the agent needs under `[network] allow` in
+   `.ek/policy.toml`, e.g. `["index.crates.io", "static.crates.io"]` for
+   Rust or `["registry.npmjs.org"]` for npm.
+3. Set `cage_image` in `.ek/ek.toml` to an image that contains your agent.
+4. Keep `EK_API_KEY` and `EK_API_BASE` in your environment, as for the
+   interview. For agents that speak the Anthropic API (Claude Code), point
+   `EK_API_BASE` at an Anthropic-compatible endpoint, such as
+   `https://api.deepseek.com/anthropic`.
+5. Run, for example, `ek cage -- opencode`.
+
+Inside the cage, `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` point at the proxy
+and the API keys are placeholders. The first run builds the proxy image, which
+takes a few minutes.
+
+## 6. Answer ek's own open questions
 
 ek develops itself with its own harness. Its first questions are waiting:
 
@@ -89,14 +111,14 @@ ek questions
 
 Answer them with `ek answer <id>` or by editing the files in `.ek/questions/`.
 
-## 6. Start an agent session
+## 7. Start an agent session
 
 Use **Claude Code** in the repository folder. It reads `CLAUDE.md`, which
 loads `AGENTS.md`. Any agent that reads `AGENTS.md` works the same way
 (Codex CLI, OpenCode and others); point it at `AGENTS.md` if it does not.
 
-Run it on your machine for now, with you watching. The cage arrives in 0.0.4;
-until then, do not run agents unattended.
+Prefer running it in the cage (`ek cage -- <agent>`), so it cannot see your
+key or reach the internet beyond the policy.
 
 First prompt:
 
@@ -108,7 +130,7 @@ First prompt:
 
 Then answer the questions, approve the plan, and give it one task per session.
 
-## 7. You are the supervisor
+## 8. You are the supervisor
 
 Until the supervisor loop exists (0.0.7), you are it. After each session:
 

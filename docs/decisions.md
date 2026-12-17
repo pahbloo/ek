@@ -2,6 +2,26 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · The cage runs any command.** `ek cage -- <command>` lets the
+  human run their coding agent isolated now, before ek's own loops exist.
+- **2026-12-17 · Network isolation by a sidecar proxy.** The cage joins only
+  an internal network; the sidecar (`ek proxy`) is its one door: model calls
+  with the key added, the cost brake, and HTTPS tunnels to allowed hosts.
+  The key never enters the cage. If a runtime cannot make an internal
+  network, ek refuses to open the cage.
+- **2026-12-17 · Runtimes: wslc, then Podman, then Docker.** WSL containers are
+  built into Windows 11 and support internal networks; Podman runs rootless on
+  Linux; Docker covers the rest. `EK_RUNTIME` overrides.
+- **2026-12-17 · The proxy keeps its own copy of policy and ledger.** The cage
+  can write to the repository, so the brake must not trust it while it runs.
+  Policy changes made from inside the cage still take effect at the next
+  start; 0.0.5 closes that with the approved policy hash.
+- **2026-12-17 · The sidecar image is built locally from the released crate.**
+  No image registry to publish to or make public. Unreleased versions and CI
+  use the repository's `Dockerfile` through `EK_PROXY_IMAGE`.
+- **2026-12-17 · CI runs on every branch.** Agents see the results before
+  asking for review.
+
 - **2026-12-17 · Cost from prices in `ek.toml`, provider figure first.**
   DeepSeek reports tokens, not money, so `.ek/ek.toml` holds prices per
   million tokens; when a provider reports the cost (OpenRouter), that figure

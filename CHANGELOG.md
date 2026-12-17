@@ -2,6 +2,34 @@
 
 Each version's section becomes its GitHub release notes.
 
+## 0.0.4
+
+The cage: run a coding agent where it cannot see your key or reach the
+internet, except through ek.
+
+- `ek cage -- <command>` runs any command, usually an agent such as OpenCode
+  or Claude Code, in a container with the repository mounted at `/work`.
+- The container sits on an internal network with no route out. Its only door
+  is a sidecar running `ek proxy`, which:
+  - forwards model calls (`$OPENAI_BASE_URL`, `$ANTHROPIC_BASE_URL` in the
+    cage) to the real API with the real key, which stays in the sidecar;
+  - applies the cost brake and records every call in the ledger, including
+    streamed responses;
+  - opens HTTPS tunnels only to hosts listed in `[network] allow` of
+    `.ek/policy.toml`.
+- The proxy decides from its own copy of the policy and ledger, kept in a
+  volume the cage cannot see, so an agent cannot lift the brake by editing
+  files in the repository.
+- Runtimes: WSL containers (`wslc`), then Podman, then Docker, whichever is
+  installed first. If the runtime cannot create an internal network, ek
+  refuses to open the cage.
+- The cage image comes from `cage_image` in `.ek/ek.toml`.
+- CI opens the cage with Docker and Podman and checks that the key is not
+  visible, allowed hosts work, other hosts and direct internet do not, and the
+  model path goes through the proxy.
+
+Install: `cargo install ek`, or download a binary below.
+
 ## 0.0.3
 
 Cost ledger and brake: ek knows what it spends and stops at the cap.
