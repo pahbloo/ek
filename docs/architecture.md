@@ -29,7 +29,7 @@
 | `ledger.csv` | motor | one line per model call: tokens and cost |
 | `questions/` | loops ask, human answers | one file per question |
 | `journal/` | loops write | feed, daily summary, weekly article |
-| `loops/` | supervisor | one file per loop: purpose, trigger, instructions |
+| `loops/` | supervisor | one file per loop: purpose, trigger, agent runtime, mode and model, instructions (crutches marked adjustable) |
 
 ## Outside the repository
 
@@ -54,3 +54,12 @@ Each ek release carries notes written for harnesses to read. The supervisor
 reads them, judges what fits the project, and proposes changes like any other
 change. A harness may suggest a lesson back to the seed; the suggestion appears
 in the journal and only a human sends it.
+
+## Agents in the cage
+
+Loops do not contain an agent loop of their own. Each loop starts an existing
+agent runtime in the cage (for example DeepSeek Harness, OpenCode or Claude
+Code), named in its `.ek/loops/` file with the mode and the model. The runtime
+handles turns, tools, context compaction and session history; ek gives it the
+task and the repository's memory, and keeps the guardrails outside it.
+
