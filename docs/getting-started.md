@@ -31,9 +31,10 @@ cd ek
 Or install the latest version directly: `cargo install --git https://github.com/pahbloo/ek`.
 
 CI runs `fmt`, `clippy` and the tests on Linux, Windows and macOS for every
-push and pull request. Pushing a tag `vX.Y.Z` builds release binaries and
-publishes to crates.io (needs the `CARGO_REGISTRY_TOKEN` secret and a license
-in `Cargo.toml`).
+push and pull request. When a push to `main` changes the version in
+`Cargo.toml` to one that has no tag yet, the Release workflow builds the
+binaries, creates the tag and the GitHub release (notes from the version's
+section in `CHANGELOG.md`) and publishes to crates.io.
 
 ## 3. Build and test
 

@@ -38,7 +38,9 @@ supervision with every ek version.
   conversation, documentation, journal lines and answered questions. CI runs
   on every push, so mistakes still show up.
 - **Open a pull request:** new code or behavior the human has not seen yet.
-- **One pull request per roadmap version**, never one per task.
+- **One pull request per roadmap version**, never one per task. The pull
+  request bumps `version` in `Cargo.toml` and adds the version's section to
+  `CHANGELOG.md`; merging it releases the version.
 
 Review is human time, and human time is the main metric. Ask for it only
 where it adds something.

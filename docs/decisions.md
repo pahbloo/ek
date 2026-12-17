@@ -2,6 +2,12 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · Releases follow the version in `Cargo.toml`.** A push to
+  `main` that carries an untagged version builds binaries, tags, releases and
+  publishes to crates.io. Merging a version's pull request is the approval.
+  Why: agents can push commits but not tags, and the human should not have to
+  click through a release by hand.
+
 - **2026-12-17 · Pull requests only where review adds something.** Changes the
   human approved in conversation, docs and journal go straight to `main`; new
   code or behavior goes through one pull request per roadmap version. Review
