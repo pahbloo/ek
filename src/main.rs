@@ -5,6 +5,7 @@
 
 mod cost;
 mod interview;
+mod proxy;
 mod questions;
 mod seed;
 
@@ -57,6 +58,11 @@ fn main() -> ExitCode {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         ),
+        // Runs inside the sidecar container; not meant to be typed by hand.
+        Some("proxy") => proxy::Config::from_env().and_then(|c| {
+            let port = env::var("EK_PROXY_PORT").unwrap_or_else(|_| "8080".into());
+            proxy::serve(&format!("0.0.0.0:{port}"), c)
+        }),
         Some("ask") => {
             let from = flag_value(&args, "--from").unwrap_or_else(|| "human".into());
             let to = flag_value(&args, "--to").unwrap_or_else(|| "human".into());
