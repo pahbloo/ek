@@ -8,6 +8,9 @@
 | **Seed** | The minimal harness the motor plants with `ek init`. Mostly text. Grows into a project's own harness. |
 | **Cage** | The container where agents work. Sees the repository and nothing else it is not allowed to. |
 | **Agent** | One run of a model doing one task. |
+| **Agent runtime** | The program that runs an agent's turn-by-turn loop (tools, context, history), such as DeepSeek Harness, OpenCode or Claude Code. Runs in the cage; chosen per loop. ek does not build one. |
+| **Guardrail** | An instruction or limit that stays whatever the model: cage, key outside, cost brake, policy, human decision rights. Lives out of the loops' reach. |
+| **Crutch** | An instruction that helps a model work (steps, workflow rules, reminders). Adjustable per model; the supervisor tightens or loosens it, and the subtract loop removes it when it stops helping. |
 | **Loop** | A process with a single, measurable purpose that runs agents again and again. Example: a bug loop, a docs loop. Always one loop per purpose. |
 | **Supervisor** | A loop that rewrites the instructions of other loops. A loop never rewrites its own instructions. At first, the supervisor is the human. |
 | **Policy** | The cage rules: network, mounts, cost cap, what needs approval. Lives in `.ek/policy.toml`; only a human changes it; its approved hash is kept outside the repository. |

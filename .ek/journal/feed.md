@@ -13,3 +13,4 @@
 2026-12-17 | human | Interview check after checklist split, deepseek-flash on litictactoe 0.1: 4/4, no penalties; 6 questions (also numeric targets and decision rights) | n/a
 2026-12-17 | Claude | Release workflow driven by the Cargo.toml version and CHANGELOG.md; releases 0.0.2 | n/a
 2026-12-17 | Claude | 0.0.3: cost ledger, daily and monthly brake, `ek cost` (PR) | n/a
+2026-12-17 | human + Claude | Roadmap: pluggable agent runtimes per loop (0.0.6), guardrails vs crutches (0.0.7), runtime and seed-style comparisons (0.1.0) | n/a

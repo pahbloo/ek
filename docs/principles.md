@@ -39,6 +39,11 @@ and the practices of Extreme Programming.
 - **Data about people stays out of the repository.** The repository holds code
   and rules; personal and client data lives in the systems it builds, behind
   access control.
+- **Guardrails stay, crutches are tuned.** Limits that protect (cage, key,
+  brake, policy, human decisions) apply to every model. Guidance that helps a
+  model work is adjusted to the model and removed when it stops helping.
+- **Use agent runtimes, do not rebuild them.** The turn-by-turn loop belongs to
+  the runtime in the cage; ek orchestrates, guards and measures.
 - **The human decides** architecture, security, interfaces, policy and goal.
 - **Measure from day one**: effectiveness, efficacy, efficiency.
 - **Grow by triggers.** Write growth rules as conditions ("when three similar

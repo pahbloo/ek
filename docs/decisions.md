@@ -2,6 +2,21 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-17 · ek uses existing agent runtimes; it does not build its own
+  agent loop.** Context compaction, session history, programmatic tool calling
+  and similar techniques live in runtimes such as DeepSeek Harness, OpenCode
+  and Claude Code, which improve faster than ek could. Each loop names its
+  runtime, mode and model; the exercises compare them. Memory about the
+  project lives in the repository (instructions, decisions, answered
+  questions, journal), so any runtime starts from it.
+- **2026-12-17 · Instructions are guardrails or crutches.** Guardrails (cage,
+  key outside, cost brake, policy, human decision rights, journal) stay for
+  every model, and stronger models need them more. Crutches (step-by-step
+  instructions, workflow rules, reminders) are marked adjustable and tuned per
+  model, because heavy guidance helps weaker models and can hurt frontier
+  ones (Microsoft Research, Freehand, December 2026). The supervisor and a
+  subtract loop tune and remove crutches; the exercises measure the effect.
+
 - **2026-12-17 · Cost from prices in `ek.toml`, provider figure first.**
   DeepSeek reports tokens, not money, so `.ek/ek.toml` holds prices per
   million tokens; when a provider reports the cost (OpenRouter), that figure
