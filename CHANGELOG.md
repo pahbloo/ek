@@ -2,6 +2,33 @@
 
 Each version's section becomes its GitHub release notes.
 
+## 0.0.6
+
+The first work loop: a backlog item goes to a change waiting for review,
+done by the agent runtime you choose, in the cage.
+
+- The backlog: `.ek/backlog/NNNN-slug.md`, one file per item, with `status`
+  (`todo`, `doing`, `done`) and `rank` (lower first; set by whoever orders the
+  backlog, by the project's own criteria). `ek backlog` lists it in order and
+  `ek backlog add <title>` adds an item.
+- Loops: `.ek/loops/<name>.md`, with `purpose`, `model` and `command`, the
+  agent runtime's command line (`{model}`, `{prompt}`, `{prompt_file}`), and
+  the instructions as the body. Switching the runtime is changing one line.
+- `ek loop work`: with a clean tree and no `ek/*` branch waiting for review,
+  takes the best ranked `todo` item, creates `ek/<id>-<slug>`, runs the
+  command in the cage with the instructions, the task and where the
+  repository's memory is, then commits the result there with the item marked
+  `done` and a line in `.ek/journal/feed.md` with the run's cost from the
+  ledger. Merging the branch closes the item. If the agent fails, its work is
+  committed as WIP on the branch and the item stays `todo`.
+- The seed plants `.ek/loops/work.md` (OpenCode by default, with examples for
+  other runtimes), `.ek/backlog/README.md` and `.ek/journal/feed.md`.
+
+Upgrading: repositories planted before 0.0.6 need `.ek/loops/work.md`; copy
+it from a fresh `ek init` in an empty folder.
+
+Install: `cargo install ek`, or download a binary below.
+
 ## 0.0.5
 
 The approved policy: an agent cannot loosen its own cage by editing

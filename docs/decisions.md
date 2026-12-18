@@ -2,6 +2,15 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-18 · Work loop design (0.0.6).** Backlog items and loops are
+  Markdown files with front matter, like questions. The order is a `rank`
+  number, so the motor imposes no prioritization method. A loop's runtime is
+  one `command:` line with placeholders. The work loop commits on a branch
+  `ek/<id>-<slug>` with the item already `done`, so merging closes it; one
+  branch waits for review at a time (backpressure). ek commits locally only:
+  pushing and opening a pull request stay with the human for now. Approved by
+  the human.
+
 - **2026-12-18 · Approved policy hash (0.0.5).** `ek policy approve` stores
   the SHA-256 of `.ek/policy.toml` in ek's config directory on the host, one
   file per repository. `ek cage` and `ek interview` refuse to run on a

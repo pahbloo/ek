@@ -16,6 +16,9 @@ const FILES: &[(&str, &str)] = &[
         include_str!("../seed/questions.md"),
     ),
     (".ek/journal/README.md", include_str!("../seed/journal.md")),
+    (".ek/journal/feed.md", "# Feed\n\n"),
+    (".ek/backlog/README.md", include_str!("../seed/backlog.md")),
+    (".ek/loops/work.md", include_str!("../seed/loop-work.md")),
 ];
 
 const AGENTS: &str = include_str!("../seed/AGENTS.md");
