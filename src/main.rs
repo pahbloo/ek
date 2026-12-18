@@ -3,8 +3,10 @@
 //! The motor is generic. It must never contain anything specific to one
 //! product or exercise. `tests/generic.rs` enforces this.
 
+mod cage;
 mod cost;
 mod interview;
+mod proxy;
 mod questions;
 mod seed;
 
@@ -20,6 +22,9 @@ USAGE:
     ek interview                   Ask only what the spec and answers leave open
                                    (needs EK_API_KEY and EK_MODEL; EK_API_BASE
                                    defaults to https://openrouter.ai/api/v1)
+    ek cage -- <command> [args]    Run a command (e.g. a coding agent) in the cage:
+                                   no network but ek's proxy, model calls through
+                                   the proxy with the brake, key kept outside
     ek cost                        Spending today and this month against the caps
     ek ask [--from <name>] [--to <name>] <text>
                                    Open a question for a person or role
@@ -57,6 +62,22 @@ fn main() -> ExitCode {
                 .map(|d| d.as_secs())
                 .unwrap_or(0),
         ),
+        Some("cage") => {
+            let rest = &args[1..];
+            let command = match rest.iter().position(|a| a == "--") {
+                Some(i) => rest[i + 1..].to_vec(),
+                None => rest.to_vec(),
+            };
+            match cage::run_cage(root, command) {
+                Ok(code) => return ExitCode::from(code.clamp(0, 255) as u8),
+                Err(e) => Err(e),
+            }
+        }
+        // Runs inside the sidecar container; not meant to be typed by hand.
+        Some("proxy") => proxy::Config::from_env().and_then(|c| {
+            let port = env::var("EK_PROXY_PORT").unwrap_or_else(|_| "8080".into());
+            proxy::serve(&format!("0.0.0.0:{port}"), c)
+        }),
         Some("ask") => {
             let from = flag_value(&args, "--from").unwrap_or_else(|| "human".into());
             let to = flag_value(&args, "--to").unwrap_or_else(|| "human".into());

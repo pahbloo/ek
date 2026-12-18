@@ -12,8 +12,9 @@ cap_per_day = 0
 cap_per_month = 0
 
 [network]
-# Hosts the cage may reach. The model API is reached through ek's proxy,
-# so the API key never enters the cage.
+# Hosts the cage may reach over HTTPS, through ek's proxy. "example.com" allows
+# that host only; "*.example.com" allows its subdomains. The model API is not
+# listed here: it is reached through the proxy, so the key never enters the cage.
 allow = []
 
 [mounts]

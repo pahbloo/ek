@@ -1,8 +1,8 @@
 name: CI
 
 on:
+  # Every branch, so agents see CI results before asking for review.
   push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -20,3 +20,17 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  cage:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        runtime: [docker, podman]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo build --release
+      - run: tests/cage/check.sh ${{ matrix.runtime }}
+

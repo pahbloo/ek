@@ -6,7 +6,8 @@
 | **Harness** | Everything in a product repository that is not the product: goal, instructions, loop definitions, checks, policy, journal. Lives in `.ek/` and `AGENTS.md`. |
 | **Motor** | The `ek` executable. Generic, the same for every project, developed in this repository. Runs outside the cage. Plants the seed, builds the cage, holds the API key and the policy hash, runs the loops. |
 | **Seed** | The minimal harness the motor plants with `ek init`. Mostly text. Grows into a project's own harness. |
-| **Cage** | The container where agents work. Sees the repository and nothing else it is not allowed to. |
+| **Cage** | The container where agents work (`ek cage -- <command>`). Sees the repository and an internal network whose only door is the sidecar. |
+| **Sidecar** | The container that runs `ek proxy` next to the cage: holds the key, forwards model calls with the brake, tunnels to allowed hosts. |
 | **Agent** | One run of a model doing one task. |
 | **Agent runtime** | The program that runs an agent's turn-by-turn loop (tools, context, history), such as DeepSeek Harness, OpenCode or Claude Code. Runs in the cage; chosen per loop. ek does not build one. |
 | **Guardrail** | An instruction or limit that stays whatever the model: cage, key outside, cost brake, policy, human decision rights. Lives out of the loops' reach. |

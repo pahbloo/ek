@@ -44,10 +44,18 @@ impl Caps {
 
 /// Value of `key = value` in a TOML-like file, inside `section`
 /// (`None` = before any section). Quotes around the value are removed.
-fn value(text: &str, section: Option<&str>, key: &str) -> Option<String> {
+pub fn value(text: &str, section: Option<&str>, key: &str) -> Option<String> {
     let mut current: Option<String> = None;
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or("").trim();
+        let line = line.trim();
+        if line.starts_with('#') {
+            continue;
+        }
+        // Strip a trailing comment, but not a '#' inside quotes.
+        let line = match line.find(" #") {
+            Some(i) if line[..i].matches('"').count() % 2 == 0 => line[..i].trim(),
+            _ => line,
+        };
         if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
             current = Some(name.trim().to_string());
             continue;
@@ -58,10 +66,28 @@ fn value(text: &str, section: Option<&str>, key: &str) -> Option<String> {
         if let Some((k, v)) = line.split_once('=')
             && k.trim() == key
         {
-            return Some(v.trim().trim_matches('"').to_string());
+            let v = v.trim();
+            if v.starts_with('[') {
+                return Some(v.to_string());
+            }
+            return Some(v.trim_matches('"').to_string());
         }
     }
     None
+}
+
+/// A one-line TOML array of strings, e.g. `allow = ["a.com", "b.org"]`.
+pub fn list(text: &str, section: Option<&str>, key: &str) -> Vec<String> {
+    value(text, section, key)
+        .map(|v| {
+            v.trim_start_matches('[')
+                .trim_end_matches(']')
+                .split(',')
+                .map(|s| s.trim().trim_matches('"').to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn number(text: &str, section: Option<&str>, key: &str) -> Option<f64> {
@@ -270,6 +296,16 @@ mod tests {
         let text = "cap_per_day = 9\n[cost]\ncap_per_day = 3 # dollars\n[other]\ncap_per_day = 7\n";
         assert_eq!(number(text, Some("cost"), "cap_per_day"), Some(3.0));
         assert_eq!(number(text, None, "cap_per_day"), Some(9.0));
+    }
+
+    #[test]
+    fn reads_string_lists() {
+        let text = "[network]\nallow = [\"crates.io\", \"static.crates.io\"] # registries\n";
+        assert_eq!(
+            list(text, Some("network"), "allow"),
+            vec!["crates.io", "static.crates.io"]
+        );
+        assert!(list("[network]\nallow = []\n", Some("network"), "allow").is_empty());
     }
 
     #[test]

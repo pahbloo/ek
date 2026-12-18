@@ -44,7 +44,10 @@ pub fn plant(root: &Path, spec: Option<&str>) -> Result<(), String> {
          # Model prices in US dollars per million tokens, used for the cost ledger\n\
          # and the brake when the provider does not report the cost itself.\n\
          # price_input_per_mtok = 0.0\n\
-         # price_output_per_mtok = 0.0\n",
+         # price_output_per_mtok = 0.0\n\
+         \n\
+         # Image for 'ek cage'. It must contain the agent you run in it.\n\
+         # cage_image = \"debian:stable-slim\"\n",
         env!("CARGO_PKG_VERSION")
     );
     write(&ek.join("ek.toml"), &config)?;
