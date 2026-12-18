@@ -97,6 +97,12 @@ key and cannot reach the internet except through ek. It needs WSL containers
    `https://api.deepseek.com/anthropic`.
 5. Run, for example, `ek cage -- opencode`.
 
+To check the cage on your machine without spending anything, run
+`tests/cage/check.sh <runtime>` (Linux, macOS) or `tests\cage\check.ps1`
+(Windows PowerShell). It uses a fake key and checks that the key stays out of
+the cage, allowed hosts work, other hosts and direct internet do not, and model
+calls go through the proxy.
+
 Inside the cage, `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` point at the proxy
 and the API keys are placeholders. The first run builds the proxy image, which
 takes a few minutes.
