@@ -21,7 +21,9 @@ use std::hash::{Hash, Hasher};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::thread;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// Runtimes in order of preference.
@@ -51,6 +53,7 @@ pub struct Names {
     pub outside: String,
     pub volume: String,
     pub proxy: String,
+    pub cage: String,
 }
 
 impl Names {
@@ -63,6 +66,7 @@ impl Names {
             outside: format!("ek-out-{id}"),
             volume: format!("ek-state-{id}"),
             proxy: format!("ek-proxy-{id}"),
+            cage: format!("ek-cage-{id}"),
         }
     }
 }
@@ -77,6 +81,9 @@ pub struct Plan {
     pub api_base: String,
     pub command: Vec<String>,
     pub interactive: bool,
+    /// Hash of the approved policy; the proxy refuses everything once the
+    /// repository's policy differs from it.
+    pub policy_hash: String,
 }
 
 /// Arguments that start the sidecar on the outside network. It joins the
@@ -99,6 +106,7 @@ pub fn proxy_args(p: &Plan) -> Vec<String> {
         ("EK_API_BASE", p.api_base.as_str()),
         ("EK_REPO", "/repo"),
         ("EK_STATE", "/state"),
+        ("EK_POLICY_HASH", p.policy_hash.as_str()),
     ] {
         a.extend(["-e".into(), format!("{k}={v}")]);
     }
@@ -134,7 +142,12 @@ pub fn cage_env(names: &Names) -> Vec<(String, String)> {
 
 /// Arguments that run the command in the cage.
 pub fn cage_args(p: &Plan) -> Vec<String> {
-    let mut a: Vec<String> = vec!["run".into(), "--rm".into()];
+    let mut a: Vec<String> = vec![
+        "run".into(),
+        "--rm".into(),
+        "--name".into(),
+        p.names.cage.clone(),
+    ];
     if p.interactive {
         a.push("-it".into());
     }
@@ -291,6 +304,7 @@ pub fn run_cage(root: &Path, command: Vec<String>) -> Result<i32, String> {
     if std::env::var("EK_API_KEY").is_err() {
         return Err("EK_API_KEY is not set: the proxy needs it to call the model".into());
     }
+    let policy_hash = crate::policy::check(root)?;
     let repo = host_path(root)?;
     let runtime = find_runtime()?;
     let names = Names::for_repo(&repo);
@@ -303,6 +317,7 @@ pub fn run_cage(root: &Path, command: Vec<String>) -> Result<i32, String> {
         api_base: std::env::var("EK_API_BASE")
             .unwrap_or_else(|_| "https://openrouter.ai/api/v1".into()),
         interactive: std::io::stdin().is_terminal(),
+        policy_hash,
         runtime,
         repo,
         names,
@@ -310,6 +325,7 @@ pub fn run_cage(root: &Path, command: Vec<String>) -> Result<i32, String> {
     };
     let rt = plan.runtime.as_str();
 
+    let _ = run(rt, &["rm".into(), "-f".into(), plan.names.cage.clone()]);
     let _ = run(rt, &["rm".into(), "-f".into(), plan.names.proxy.clone()]);
     run(rt, &proxy_args(&plan))?;
     let started = (|| {
@@ -329,14 +345,46 @@ pub fn run_cage(root: &Path, command: Vec<String>) -> Result<i32, String> {
             "ek cage: {} on {} (network {})",
             plan.cage_image, rt, plan.names.network
         );
-        Command::new(rt)
+        let done = Arc::new(AtomicBool::new(false));
+        let watcher = watch_policy(root, &plan, Arc::clone(&done));
+        let status = Command::new(rt)
             .args(cage_args(&plan))
             .status()
             .map(|s| s.code().unwrap_or(1))
-            .map_err(|e| format!("{rt} run: {e}"))
+            .map_err(|e| format!("{rt} run: {e}"));
+        done.store(true, Ordering::SeqCst);
+        match watcher.join() {
+            Ok(Some(stopped)) => Err(stopped),
+            _ => status,
+        }
     });
     let _ = run(rt, &["rm".into(), "-f".into(), plan.names.proxy.clone()]);
     result
+}
+
+/// While the cage runs, checks the policy every second. On a change it stops
+/// the cage and the proxy, opens the question, and returns why.
+fn watch_policy(root: &Path, plan: &Plan, done: Arc<AtomicBool>) -> JoinHandle<Option<String>> {
+    let root = root.to_path_buf();
+    let rt = plan.runtime.clone();
+    let approved = plan.policy_hash.clone();
+    let containers = [plan.names.cage.clone(), plan.names.proxy.clone()];
+    thread::spawn(move || {
+        while !done.load(Ordering::SeqCst) {
+            if crate::policy::current_hash(&root).ok().as_ref() != Some(&approved) {
+                for name in &containers {
+                    let _ = run(&rt, &["rm".into(), "-f".into(), name.clone()]);
+                }
+                let id = crate::policy::open_question(&root).unwrap_or_else(|e| e);
+                return Some(format!(
+                    ".ek/policy.toml changed while the cage ran, so ek stopped it. \
+                     Review the change and run 'ek policy approve' (question {id})."
+                ));
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        None
+    })
 }
 
 #[cfg(test)]
@@ -353,6 +401,7 @@ mod tests {
             api_base: "https://api.deepseek.com".into(),
             command: vec!["opencode".into(), "run".into()],
             interactive: false,
+            policy_hash: "abc123".into(),
         }
     }
 

@@ -30,6 +30,8 @@ function Cage {
 $secret = "sk-ek-test-secret-$(Get-Random)"
 $env:EK_API_KEY = $secret
 $env:EK_API_BASE = "https://api.invalid"
+# Approvals of this throwaway repository go to a temporary config directory.
+$env:EK_CONFIG_DIR = Join-Path ([System.IO.Path]::GetTempPath()) "ek-config-$(Get-Random)"
 if ($Runtime) { $env:EK_RUNTIME = $Runtime }
 
 Write-Host "ek: $(& $Ek version)"
@@ -50,6 +52,7 @@ price_input_per_mtok = 1.0
 price_output_per_mtok = 2.0
 cage_image = "buildpack-deps:stable-curl"
 "@
+    & $Ek policy approve | Out-Null
 
     if ((Cage true) -eq 0) { Pass "the cage opens" }
     else {
@@ -71,6 +74,17 @@ cage_image = "buildpack-deps:stable-curl"
 
     if ((Cage sh -c 'curl -s -m 20 -X POST $OPENAI_BASE_URL/chat/completions -d {} | grep -q ek_proxy') -eq 0) { Pass "model path answered by the proxy" }
     else { Fail "model path not answered by the proxy" }
+
+    # Last, because it leaves the policy unapproved.
+    $start = Get-Date
+    if ((Cage sh -c 'echo "# edited in the cage" >> .ek/policy.toml; sleep 60') -ne 0 -and ((Get-Date) - $start).TotalSeconds -lt 30) { Pass "a policy change from the cage stops it" }
+    else { Fail "the cage was not stopped after a policy change" }
+
+    if (Select-String -Path ".ek\questions\0*.md" -Pattern "policy.toml changed without approval" -Quiet) { Pass "a question is open for the policy change" }
+    else { Fail "no question opened" }
+
+    if ((Cage true) -ne 0) { Pass "the cage refuses an unapproved policy" }
+    else { Fail "the cage opened with an unapproved policy" }
 }
 catch {
     Write-Host $_ -ForegroundColor Yellow
@@ -78,7 +92,8 @@ catch {
 finally {
     Pop-Location
     Remove-Item -Recurse -Force $repo -ErrorAction SilentlyContinue
-    Remove-Item Env:EK_API_KEY, Env:EK_API_BASE -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $env:EK_CONFIG_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:EK_API_KEY, Env:EK_API_BASE, Env:EK_CONFIG_DIR -ErrorAction SilentlyContinue
     if ($Runtime) { Remove-Item Env:EK_RUNTIME -ErrorAction SilentlyContinue }
 }
 

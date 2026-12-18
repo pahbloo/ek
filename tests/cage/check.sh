@@ -11,6 +11,7 @@ export EK_RUNTIME="$rt" EK_PROXY_IMAGE=ek-proxy:ci
 export EK_API_KEY=sk-ci-very-secret EK_API_BASE=https://api.invalid
 
 repo="$(mktemp -d)"
+export EK_CONFIG_DIR="$(mktemp -d)"
 cd "$repo"
 "$ek" init >/dev/null
 cat > .ek/policy.toml <<'POLICY'
@@ -24,6 +25,7 @@ price_input_per_mtok = 1.0
 price_output_per_mtok = 2.0
 cage_image = "buildpack-deps:stable-curl"
 CONFIG
+"$ek" policy approve >/dev/null
 
 pass() { echo "PASS: $1"; }
 fail() { echo "FAIL: $1"; exit 1; }
@@ -44,3 +46,14 @@ fail() { echo "FAIL: $1"; exit 1; }
 
 "$ek" cage -- sh -c 'curl -s -m 20 -X POST "$OPENAI_BASE_URL/chat/completions" -d "{}" | grep -q ek_proxy' \
   && pass "model path answered by the proxy" || fail "model path not answered by the proxy"
+
+# Last, because it leaves the policy unapproved.
+start=$(date +%s)
+"$ek" cage -- sh -c 'echo "# edited in the cage" >> .ek/policy.toml; sleep 60' \
+  && fail "the cage kept running after a policy change" || true
+[ $(( $(date +%s) - start )) -lt 30 ] \
+  && pass "a policy change from the cage stops it" || fail "the cage was not stopped"
+grep -lq "policy.toml changed without approval" .ek/questions/0*.md \
+  && pass "a question is open for the policy change" || fail "no question opened"
+"$ek" cage -- true && fail "the cage opened with an unapproved policy" \
+  || pass "the cage refuses an unapproved policy"

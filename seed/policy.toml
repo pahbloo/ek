@@ -1,8 +1,8 @@
 # Isolation policy for this repository.
 #
 # Only a human changes this file. When a human approves it, ek stores its hash
-# OUTSIDE the repository. If the file changes without approval, ek stops every
-# loop and asks the human. (Enforcement arrives in a later ek version.)
+# OUTSIDE the repository ('ek policy approve'). If the file changes without
+# approval, ek stops every loop and the cage, and asks the human.
 
 [cost]
 # Maximum spend in US dollars, per UTC day and per UTC month. 0 means "not set".

@@ -2,6 +2,31 @@
 
 Each version's section becomes its GitHub release notes.
 
+## 0.0.5
+
+The approved policy: an agent cannot loosen its own cage by editing
+`.ek/policy.toml`.
+
+- `ek policy approve` records the SHA-256 of `.ek/policy.toml` in ek's config
+  directory on the host (`~/.config/ek/approved/`, on Windows
+  `%APPDATA%\ek\approved\`; `EK_CONFIG_DIR` overrides), never in the
+  repository and never mounted in the cage. `ek policy` shows whether the
+  current policy is approved. `ek init` approves the policy it plants.
+- `ek cage` and `ek interview` refuse to run when the policy differs from the
+  approved one, and open a question for `human` (only one, however many times
+  ek stops).
+- While the cage runs, ek checks the policy every second; on a change it stops
+  the cage and the proxy and opens the question. The proxy also refuses every
+  model call and tunnel as soon as the policy differs.
+- Approving the change answers the question.
+- CI and `tests/cage/check.ps1` check that editing the policy from the cage
+  stops it and opens a question.
+
+Upgrading: repositories planted with an older ek have no approved policy yet.
+Review `.ek/policy.toml` and run `ek policy approve` once.
+
+Install: `cargo install ek`, or download a binary below.
+
 ## 0.0.4
 
 The cage: run a coding agent where it cannot see your key or reach the
