@@ -16,3 +16,4 @@
 2026-12-17 | Claude | 0.0.4: ek cage with sidecar proxy (key outside, brake, allowlist); CI checks it with Docker and Podman (PR) | n/a
 2026-12-17 | human + Claude | Roadmap: pluggable agent runtimes per loop (0.0.6), guardrails vs crutches (0.0.7), runtime and seed-style comparisons (0.1.0) | n/a
 2026-12-18 | Claude | tests/cage/check.ps1: cage check for Windows (wslc, Podman, Docker) | n/a
+2026-12-18 | human | Cage check on Windows 11 with wslc and ek 0.0.4: 6/6 passed (key hidden, allowlist, no direct internet, model via proxy) | n/a
