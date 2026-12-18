@@ -107,6 +107,15 @@ pub fn summaries(root: &Path) -> Result<Vec<Summary>, String> {
         .collect()
 }
 
+/// Ids of open questions whose text is exactly `text`.
+pub fn open_ids_with_text(root: &Path, text: &str) -> Result<Vec<String>, String> {
+    Ok(load_all(root)?
+        .into_iter()
+        .filter(|q| q.status == "open" && q.text == text.trim())
+        .map(|q| q.id)
+        .collect())
+}
+
 /// Opens a question for `to` (a person or role; "human" when unspecified)
 /// and returns its id.
 pub fn ask(root: &Path, from: &str, to: &str, text: &str) -> Result<String, String> {

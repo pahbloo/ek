@@ -2,6 +2,18 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-18 · Approved policy hash (0.0.5).** `ek policy approve` stores
+  the SHA-256 of `.ek/policy.toml` in ek's config directory on the host, one
+  file per repository. `ek cage` and `ek interview` refuse to run on a
+  mismatch and open one question for `human`; while the cage runs, the host
+  checks every second and stops cage and proxy, and the proxy refuses every
+  request on its own. `ek init` approves the planted policy; approving answers
+  the open question. Line endings are normalized before hashing so CRLF
+  checkouts match.
+- **2026-12-18 · SHA-256 written in ek, no new dependency.** About 70 lines,
+  tested against the FIPS 180-4 vectors. A non-cryptographic hash would let an
+  agent craft a different policy with the same hash. Approved by the human.
+
 - **2026-12-17 · ek uses existing agent runtimes; it does not build its own
   agent loop.** Context compaction, session history, programmatic tool calling
   and similar techniques live in runtimes such as DeepSeek Harness, OpenCode

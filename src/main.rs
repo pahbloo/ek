@@ -6,6 +6,7 @@
 mod cage;
 mod cost;
 mod interview;
+mod policy;
 mod proxy;
 mod questions;
 mod seed;
@@ -25,6 +26,9 @@ USAGE:
     ek cage -- <command> [args]    Run a command (e.g. a coding agent) in the cage:
                                    no network but ek's proxy, model calls through
                                    the proxy with the brake, key kept outside
+    ek policy [approve]            Is .ek/policy.toml approved? 'approve' records
+                                   its hash outside the repository; on any other
+                                   change ek stops and opens a question
     ek cost                        Spending today and this month against the caps
     ek ask [--from <name>] [--to <name>] <text>
                                    Open a question for a person or role
@@ -39,8 +43,17 @@ fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
     let root = Path::new(".");
     let result = match args.first().map(String::as_str) {
-        Some("init") => seed::plant(root, flag_value(&args, "--spec").as_deref()),
-        Some("interview") => interview::HttpModel::from_env()
+        Some("init") => seed::plant(root, flag_value(&args, "--spec").as_deref())
+            .and_then(|()| policy::approve(root))
+            .map(|_| println!("Policy approved: change .ek/policy.toml only with 'ek policy approve'.")),
+        Some("policy") => match args.get(1).map(String::as_str) {
+            None => policy::status(root),
+            Some("approve") => policy::approve(root)
+                .map(|h| println!("Policy approved ({}). Hash kept outside the repository.", &h[..12])),
+            Some(other) => Err(format!("unknown 'ek policy {other}'. Use 'ek policy' or 'ek policy approve'.")),
+        },
+        Some("interview") => policy::check(root)
+            .and_then(|_| interview::HttpModel::from_env())
             .and_then(|m| interview::run(root, &m))
             .map(|out| {
                 match out.opened.len() {

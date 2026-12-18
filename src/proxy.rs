@@ -42,6 +42,9 @@ pub struct Config {
     pub upstream: String,
     /// Real API key. Lives only in the sidecar.
     pub key: String,
+    /// Hash of the approved policy. When the repository's policy stops
+    /// matching it, the proxy refuses every request.
+    pub approved_policy: Option<String>,
 }
 
 impl Config {
@@ -55,11 +58,15 @@ impl Config {
         let state = std::env::var("EK_STATE")
             .map(PathBuf::from)
             .unwrap_or_else(|_| root.clone());
+        let approved_policy = std::env::var("EK_POLICY_HASH")
+            .ok()
+            .filter(|h| !h.is_empty());
         Ok(Self {
             root,
             state,
             upstream,
             key,
+            approved_policy,
         })
     }
 }
@@ -199,6 +206,14 @@ fn handle(stream: TcpStream, config: &Config) -> Result<(), String> {
             return Err(e);
         }
     };
+    if let Some(approved) = &config.approved_policy
+        && crate::policy::current_hash(&config.root).ok().as_ref() != Some(approved)
+    {
+        let msg = ".ek/policy.toml changed without approval: ek proxy refuses every request \
+                   until a human runs 'ek policy approve'";
+        respond(&mut out, 403, "Forbidden", msg).map_err(|e| e.to_string())?;
+        return Err(msg.into());
+    }
     if req.method.eq_ignore_ascii_case("CONNECT") {
         tunnel(req, reader, out, config)
     } else if req.target.starts_with(&format!("{MODEL_PREFIX}/")) {
@@ -549,6 +564,10 @@ mod tests {
     }
 
     fn start_proxy(root: &Path, upstream: String) -> String {
+        start_proxy_with(root, upstream, None)
+    }
+
+    fn start_proxy_with(root: &Path, upstream: String, approved: Option<String>) -> String {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = l.local_addr().unwrap().to_string();
         let config = Arc::new(Config {
@@ -556,6 +575,7 @@ mod tests {
             state: root.to_path_buf(),
             upstream,
             key: "real-key".into(),
+            approved_policy: approved,
         });
         thread::spawn(move || serve_on(l, config));
         addr
@@ -645,6 +665,31 @@ mod tests {
     }
 
     #[test]
+    fn an_unapproved_policy_change_stops_every_request() {
+        let d = cage_repo(
+            "proxy-policy",
+            "[cost]\ncap_per_day = 1.5\n[network]\nallow = [\"allowed.test\"]\n",
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let approved = crate::policy::current_hash(&d).unwrap();
+        let addr = start_proxy_with(&d, fake_upstream(Arc::clone(&seen)), Some(approved));
+        let body = r#"{"model":"m1","messages":[]}"#;
+        let req = format!(
+            "POST /model/v1/chat/completions HTTP/1.1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        assert!(raw(&addr, &req).starts_with("HTTP/1.1 200"));
+        // The cage edits the policy: the model and the tunnels are refused.
+        fs::write(d.join(".ek/policy.toml"), "[cost]\ncap_per_day = 1000\n").unwrap();
+        let model = raw(&addr, &req);
+        assert!(model.starts_with("HTTP/1.1 403"), "{model}");
+        assert!(model.contains("ek policy approve"), "{model}");
+        let tunnel = raw(&addr, "CONNECT allowed.test:443 HTTP/1.1\r\n\r\n");
+        assert!(tunnel.starts_with("HTTP/1.1 403"), "{tunnel}");
+        assert_eq!(seen.lock().unwrap().len(), 1, "no call after the change");
+    }
+
+    #[test]
     fn decisions_come_from_the_snapshot_not_the_repository() {
         let repo = cage_repo("proxy-snap-repo", "[cost]\ncap_per_day = 1.5\n");
         let state = crate::questions::tests::temp_dir("proxy-snap-state");
@@ -653,6 +698,7 @@ mod tests {
             state: state.clone(),
             upstream: String::new(),
             key: String::new(),
+            approved_policy: None,
         };
         snapshot(&config).unwrap();
         // The cage rewrites the repository's policy and wipes its ledger...
