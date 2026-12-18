@@ -18,7 +18,7 @@
 | **Ledger** | `.ek/ledger.csv`: one line per model call with tokens and cost. The brakes read it. |
 | **Brakes** | Automatic stop triggers (cost cap, open PR limit, merge conflicts) plus the manual stop. |
 | **Question** | A decision or piece of work a loop needs from a person, kept as a file in `.ek/questions/`. Has an assignee: a person or a role. |
-| **Backlog** | Work items in `.ek/backlog/`, one file each, ordered by the criteria the project chose. Value is set by a human (the PO), effort by the estimation loop. Planned for 0.0.6. |
+| **Backlog** | Work items in `.ek/backlog/`, one file each, ordered by the criteria the project chose. Value is set by a human (the PO), effort by the estimation loop. `rank` sets the order. |
 | **Seed variant** | A seed for a kind of project (default, legacy, management system), with its own checklist and interview. Planned after 0.1.0. |
 | **Interview** | The seed's first job: compare the spec with the checklist and ask only what is missing. |
 | **Journal** | What humans read: a live feed, a daily summary, a weekly article, plus decisions waiting for them. |
