@@ -2,7 +2,7 @@
 # unreleased versions (EK_PROXY_IMAGE). Released versions build their own
 # image from the released binary; see src/cage.blood.
 FROM debian:stable-slim AS build
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates clang curl git
 WORKDIR /src
 COPY package.blood package.lock ./
 # The Blood version comes from package.blood, the only place that pins it.
