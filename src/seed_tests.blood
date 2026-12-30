@@ -1,0 +1,58 @@
+namespace ek.seed
+
+test "plants all files once" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        plant(ek.testing.ROOT, .None)?
+        for (dest, _) in files() { assert is_file(std.path.join(ek.testing.ROOT, dest)) }
+        assert is_file("/repo/.ek/ek.toml")
+        assert is_file("/repo/AGENTS.md")
+        assert ek.testing.failed(try plant(ek.testing.ROOT, .None))
+    }
+}
+
+test "rejects a missing spec" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        assert ek.testing.failed(try plant(ek.testing.ROOT, .Some("nope.md")))
+        assert !ek.exists("/repo/.ek")
+    }
+}
+
+test "the embedded seed is the one in seed/" {
+    provide { std.sys.Host } {
+        assert ek.read_text("src/seed_files.blood")?.replace("\r\n", "\n") == ek.embed.render("seed")?
+    }
+}
+
+test "every file in seed/ is embedded" {
+    provide { std.sys.Host } {
+        let embedded = ek.embed.render("seed")?.split("\npub const ").len() - 1
+        assert ek.testing.files("seed")?.len() == embedded
+    }
+}
+
+test "the version is the package's version" {
+    provide { std.sys.Host } {
+        assert ek.read_text("package.blood")?.contains("version: \"${ek.VERSION}\"")
+    }
+}
+
+/// The motor must stay generic: nothing specific to any product or exercise
+/// may appear in the motor's code or in the seed it plants. If this fails,
+/// move the specific part into the product's own harness.
+test "the motor and the seed are generic" {
+    // Split, so that this file does not mention them.
+    let forbidden = [("litic", "tactoe"), ("tic-", "tac-toe"), ("tic", "tactoe"), ("tic ", "tac toe"), ("li", "chess")]
+    let hits: Vec<str> = []
+    provide { std.sys.Host } {
+        for dir in ["src", "seed"] {
+            for file in ek.testing.files(dir)? {
+                let text = ek.read_text(file)?.lower()
+                for (a, b) in forbidden {
+                    let word = "$a$b"
+                    if text.contains(word) { hits.push("$file mentions $word") }
+                }
+            }
+        }
+    }
+    assert hits == []
+}

@@ -1,0 +1,4 @@
+namespace ek
+
+/// The same as `version` in package.blood; a test compares them.
+pub const VERSION: str = "0.0.7"

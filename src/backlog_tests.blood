@@ -1,0 +1,47 @@
+namespace ek.backlog
+
+priv fn item(file: str, status: str, rank: str, title: str) needs { std.sys.Fs } fails { ek.Fail } {
+    let id = file[..4]
+    ek.testing.write(".ek/backlog/$file", "---\nid: $id\nstatus: $status\nrank: $rank\n---\n\n# $title\n\nBody.\n")?
+}
+
+test "next is the best ranked todo" {
+    provide { std.sys.MemFs } {
+        item("0001-a.md", "todo", "30", "Third")?
+        item("0002-b.md", "todo", "10", "First")?
+        item("0003-c.md", "done", "1", "Already done")?
+        item("0004-d.md", "todo", "", "Unranked")?
+        let order: Vec<str> = []
+        for i in load(ek.testing.ROOT)? { order.push(i.title.clone()) }
+        assert order == ["Already done", "First", "Third", "Unranked"]
+        let first = next(ek.testing.ROOT)?
+        assert first is .Some(i) && i.title == "First"
+    }
+}
+
+test "a missing backlog has no next" {
+    provide { std.sys.MemFs } { assert next(ek.testing.ROOT)? == .None }
+}
+
+test "add numbers and ranks after the rest" {
+    provide { std.sys.MemFs } {
+        item("0001-a.md", "todo", "25", "A")?
+        assert add(ek.testing.ROOT, "Fix the login page")? == "0002"
+        let items = load(ek.testing.ROOT)?
+        let added = items[1]
+        assert added.rank == .Some(35.0)
+        assert added.status == "todo"
+        assert added.branch() == "ek/0002-fix-the-login-page"
+        assert ek.testing.failed(try add(ek.testing.ROOT, "  "))
+    }
+}
+
+test "a status change keeps the rest of the file" {
+    provide { std.sys.MemFs } {
+        item("0001-a.md", "todo", "1", "A")?
+        set_status(load(ek.testing.ROOT)?[0], "doing")?
+        assert load(ek.testing.ROOT)?[0].status == "doing"
+        assert ek.testing.read(".ek/backlog/0001-a.md")?.contains("# A\n\nBody.")
+        assert next(ek.testing.ROOT)? == .None
+    }
+}

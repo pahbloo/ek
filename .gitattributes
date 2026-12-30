@@ -1,0 +1,6 @@
+# The seed is copied into src/seed_files.blood and compared byte for byte, and
+# Blood checks its sources by content: one line ending on every system.
+*.blood text eol=lf
+package.lock text eol=lf
+seed/* text eol=lf
+*.sh text eol=lf

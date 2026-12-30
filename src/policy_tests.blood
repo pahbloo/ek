@@ -1,0 +1,66 @@
+namespace ek.policy
+
+const CONFIG: str = "/config"
+
+test "sha256 matches the standard vectors" {
+    assert sha256_hex(b"") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert sha256_hex(b"abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert sha256_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq") == "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    assert sha256_hex([97u8; 1_000]) == "41edece42d63e8d9bf515a9ba6932e1c20cbc9f5a5d134645adb5db1b9737ea3"
+}
+
+test "line endings do not change the hash" {
+    provide { std.sys.MemFs } {
+        ek.write_text("/lf/$POLICY", "[cost]\ncap_per_day = 1\n")?
+        ek.write_text("/crlf/$POLICY", "[cost]\r\ncap_per_day = 1\r\n")?
+        assert current_hash("/lf")? == current_hash("/crlf")?
+    }
+}
+
+test "an approved policy passes and is kept outside the repository" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/repo/.ek/questions")?
+        ek.testing.write(POLICY, "[cost]\ncap_per_day = 1\n")?
+        let hash = approve_in(CONFIG, ek.testing.ROOT)?
+        assert check_in(CONFIG, ek.testing.ROOT)? == hash
+        assert ek.testing.files("/config/approved")?.len() == 1
+        assert ek.questions.load(ek.testing.ROOT)?.is_empty()
+    }
+}
+
+test "an unapproved change stops and opens one question" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/repo/.ek/questions")?
+        ek.testing.write(POLICY, "[cost]\ncap_per_day = 1\n")?
+        let _ = approve_in(CONFIG, ek.testing.ROOT)?
+        ek.testing.write(POLICY, "[cost]\ncap_per_day = 1000\n")?
+        assert ek.testing.why(try check_in(CONFIG, ek.testing.ROOT)).contains("changed without approval")
+        assert ek.testing.failed(try check_in(CONFIG, ek.testing.ROOT))
+        let qs = ek.questions.load(ek.testing.ROOT)?
+        assert qs.len() == 1
+        assert qs[0].text == QUESTION
+        // A human approves the change: ek runs again and the question closes.
+        let _ = approve_in(CONFIG, ek.testing.ROOT)?
+        assert !ek.testing.failed(try check_in(CONFIG, ek.testing.ROOT))
+        let after = ek.questions.load(ek.testing.ROOT)?
+        assert after[0].status == "answered"
+        assert after[0].answer.contains("ek policy approve")
+    }
+}
+
+test "no approval means no run" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all("/repo/.ek/questions")?
+        ek.testing.write(POLICY, "[cost]\n")?
+        assert ek.testing.why(try check_in(CONFIG, ek.testing.ROOT)).contains("no policy is approved")
+    }
+}
+
+test "each repository has its own approval" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        ek.testing.write(POLICY, "[cost]\n")?
+        ek.write_text("/other/$POLICY", "[cost]\n")?
+        let _ = approve_in(CONFIG, ek.testing.ROOT)?
+        assert ek.testing.failed(try check_in(CONFIG, "/other"))
+    }
+}

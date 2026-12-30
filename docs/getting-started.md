@@ -1,50 +1,54 @@
 # Getting started
 
-## 1. Install Rust
-
-Windows (PowerShell):
-
-```powershell
-winget install Rustlang.Rustup
-rustup default stable
-```
-
-Rust on Windows needs the Visual Studio C++ Build Tools. If `cargo build`
-complains about `link.exe`, install "Desktop development with C++" from the
-Visual Studio Installer.
-
-Linux or WSL:
-
-```sh
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-
-ek needs Rust 1.85 or newer (edition 2024).
-
-## 2. Get the code
+## 1. Get the code
 
 ```sh
 git clone https://github.com/pahbloo/ek
 cd ek
 ```
 
-Or install the latest version directly: `cargo install --git https://github.com/pahbloo/ek`.
+## 2. Install Blood
 
-CI runs `fmt`, `clippy` and the tests on Linux, Windows and macOS for every
-push and pull request. When a push to `main` changes the version in
-`Cargo.toml` to one that has no tag yet, the Release workflow builds the
-binaries, creates the tag and the GitHub release (notes from the version's
-section in `CHANGELOG.md`) and publishes to crates.io.
+ek is written in [Blood](https://github.com/anomalyco/blood). `toolchain` in
+`package.blood` names the exact version; install that one. Blood needs Clang 16
+or newer.
+
+Linux, WSL or macOS (Apple Silicon):
+
+```sh
+version=$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' package.blood)
+curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+sh install.sh --version "$version"
+export PATH="$HOME/.blood/bin:$PATH"
+```
+
+Windows (PowerShell). Blood's Windows support is experimental. It needs LLVM
+and the Visual Studio Build Tools with "Desktop development with C++":
+
+```powershell
+winget install LLVM.LLVM
+$version = [regex]::Match((Get-Content -Raw package.blood), 'toolchain: "(.*)"').Groups[1].Value
+Invoke-WebRequest "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.ps1" -OutFile install.ps1
+.\install.ps1 -Version $version
+```
 
 ## 3. Build and test
 
 ```sh
-cargo build --release
-cargo test
+blood check
+blood lint
+blood test
+mkdir -p target && blood build -o target/ek
 ```
 
-The binary is `target/release/ek` (`ek.exe` on Windows). To install it on
-your PATH: `cargo install --path .`
+The binary is `target/ek` (`target\ek.exe` on Windows with `-o target\ek.exe`).
+Copy it to a folder on your `PATH`. It runs on processors from about 2013 on;
+for older ones set `BLOOD_CPU=generic` when building, as releases do.
+
+CI runs these on Linux, Windows and macOS for every push and pull request. When
+a push to `main` changes the version in `package.blood` to one that has no tag
+yet, the Release workflow builds the binaries and creates the tag and the
+GitHub release, with notes from the version's section in `CHANGELOG.md`.
 
 Try it in a scratch folder:
 
@@ -104,8 +108,8 @@ the cage, allowed hosts work, other hosts and direct internet do not, and model
 calls go through the proxy.
 
 Inside the cage, `OPENAI_BASE_URL` and `ANTHROPIC_BASE_URL` point at the proxy
-and the API keys are placeholders. The first run builds the proxy image, which
-takes a few minutes.
+and the API keys are placeholders. The first run builds the proxy image from
+the released Linux binary.
 
 ## 6. Answer ek's own open questions
 
@@ -130,15 +134,15 @@ First prompt:
 
 > Read AGENTS.md, docs/glossary.md and docs/roadmap.md. Plan the next version in
 > docs/roadmap.md as a list of small tasks, each with its test. Do not write
-> code yet. Open questions with `cargo run -- ask --from agent` for every
-> decision that AGENTS.md says belongs to a human, such as which HTTP client
+> code yet. Open questions with `blood run -- ask --from agent` for every
+> decision that AGENTS.md says belongs to a human, such as which
 > dependency to use.
 
 Then answer the questions, approve the plan, and give it one task per session.
 
 ## 8. You are the supervisor
 
-Until the supervisor loop exists (0.0.7), you are it. After each session:
+Until the supervisor loop exists (0.0.8), you are it. After each session:
 
 1. Read the diff and the journal line.
 2. If the agent made a mistake that could repeat, change `AGENTS.md`, a test

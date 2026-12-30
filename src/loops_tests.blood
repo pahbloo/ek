@@ -1,0 +1,126 @@
+namespace ek.loops
+
+const LOOP: str = "---\npurpose: finish backlog items\nmodel: m1\ncommand: agent run -m {model} \"{prompt}\"\n---\n\nBe brief.\n"
+const BRANCH: str = "ek/0001-add-a-greeting"
+const ITEM: str = "ek/0001-add-a-greeting:.ek/backlog/0001-add-a-greeting.md"
+const FEED: str = "ek/0001-add-a-greeting:.ek/journal/feed.md"
+
+/// A real git repository with the loop and one backlog item.
+priv fn repo(d: str) needs { std.sys.Fs, std.sys.Process } fails { ek.Fail } {
+    ek.write_text(std.path.join(d, ".ek/loops/work.md"), LOOP)?
+    ek.write_text(std.path.join(d, ".ek/journal/feed.md"), "# Feed\n")?
+    let _ = git(d, ["init", "-q", "-b", "main"])?
+    let _ = git(d, ["config", "user.name", "test"])?
+    let _ = git(d, ["config", "user.email", "test@example.invalid"])?
+    let _ = git(d, ["config", "commit.gpgsign", "false"])?
+    let _ = ek.backlog.add(d, "Add a greeting")?
+    commit(d)?
+}
+
+priv fn commit(d: str) needs { std.sys.Process } fails { ek.Fail } {
+    let _ = git(d, ["add", "-A"])?
+    let _ = git(d, ["commit", "-q", "-m", "change"])?
+}
+
+test "the planted work loop loads" {
+    provide { std.sys.MemFs, std.sys.Stdio.Null } {
+        ek.seed.plant("/repo", .None)?
+        let l = load("/repo", "work")?
+        assert l.command == "opencode run {prompt}"
+        assert l.instructions.contains("failing test")
+        assert !ek.testing.failed(try command_line(l.command, l.model, "go"))
+    }
+}
+
+test "reads the loop file" {
+    provide { std.sys.MemFs } {
+        ek.write_text("/repo/.ek/loops/work.md", LOOP)?
+        let l = load("/repo", "work")?
+        assert l.model == "m1"
+        assert l.purpose == "finish backlog items"
+        assert l.instructions == "Be brief."
+        assert ek.testing.failed(try load("/repo", "nope"))
+    }
+}
+
+test "the command line fills placeholders" {
+    assert command_line("agent run -m {model} \"{prompt}\"", "m1", "do it now")? == ["agent", "run", "-m", "m1", "do it now"]
+    assert command_line("claude -p --file {prompt_file}", "", "x")?[3] == "/work/.ek/run/prompt.md"
+    assert command_line("agent --título \"ação é\"", "", "x")? == ["agent", "--título", "ação é"]
+    assert ek.testing.failed(try command_line("a {model}", "", "x"))
+    assert ek.testing.failed(try command_line("a \"b", "m", "x"))
+}
+
+test "a task goes from backlog to a branch with the item done" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.r#test.with_temp_dir("ek-loop") { d =>
+            repo(d)?
+            let out = work(d, "work") { cmd =>
+                assert ek.exists(std.path.join(d, PROMPT_FILE))
+                assert cmd[..4].to_vec() == ["agent", "run", "-m", "m1"]
+                assert cmd[4].starts_with("Be brief.")
+                assert cmd[4].contains("Add a greeting")
+                try {
+                    ek.write_text(std.path.join(d, "hello.txt"), "hello\n")?
+                    0
+                }
+            }?
+            assert out == .Done { item: "0001", branch: BRANCH }
+            // Back on main, untouched; the change waits on the branch.
+            assert git(d, ["rev-parse", "--abbrev-ref", "HEAD"])? == "main"
+            assert !ek.exists(std.path.join(d, "hello.txt"))
+            let files = git(d, ["show", "--name-only", "--format=", BRANCH])?
+            assert files.contains("hello.txt")
+            assert !files.contains("prompt.md")
+            assert git(d, ["show", ITEM])?.contains("status: done")
+            assert git(d, ["show", FEED])?.contains(" | loop work, m1 | Add a greeting (backlog 0001) | 0.0000 USD")
+
+            // Backpressure: the next run waits until the branch is merged.
+            let _ = ek.backlog.add(d, "Second")?
+            commit(d)?
+            assert ek.testing.why(try work(d, "work") { _ => .Ok(0) }).contains("waiting for review")
+            // Merging the branch closes the item; the next run takes the next one.
+            let _ = git(d, ["merge", "-q", "--no-edit", BRANCH])?
+            let after = work(d, "work") { _ => .Ok(0) }?
+            assert after is .Done { item, .. } && item == "0002"
+        }?
+    } }
+}
+
+test "a failed run keeps the item todo" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.r#test.with_temp_dir("ek-loop") { d =>
+            repo(d)?
+            let out = work(d, "work") { _ => .Ok(3) }?
+            assert out == .Failed { item: "0001", branch: BRANCH, why: "exit 3" }
+            assert git(d, ["show", ITEM])?.contains("status: todo")
+            assert git(d, ["show", FEED])?.contains("FAILED (exit 3)")
+        }?
+    } }
+}
+
+test "an agent that could not start keeps the item todo" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.r#test.with_temp_dir("ek-loop") { d =>
+            repo(d)?
+            let out = work(d, "work") { _ => .Err(ek.Fail { why: "no container runtime" }) }?
+            assert out is .Failed { .. }
+            assert git(d, ["show", ITEM])?.contains("status: todo")
+        }?
+    } }
+}
+
+test "refuses a dirty tree and idles on an empty backlog" {
+    provide { std.sys.Host } { provide { std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.r#test.with_temp_dir("ek-loop") { d =>
+            repo(d)?
+            let stray = std.path.join(d, "stray.txt")
+            ek.write_text(stray, "x")?
+            assert ek.testing.failed(try work(d, "work") { _ => .Ok(0) })
+            std.sys.Fs.remove(stray)?
+            std.sys.Fs.remove_tree(std.path.join(d, ".ek/backlog"))?
+            commit(d)?
+            assert work(d, "work") { _ => .Ok(0) }? == .Idle
+        }?
+    } }
+}

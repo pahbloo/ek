@@ -1,0 +1,103 @@
+namespace ek.cost
+
+/// 2026-12-17 12:00:00 UTC
+const NOW: u64 = 1_797_508_800
+
+const PRICES: str = "price_input_per_mtok = 1.0\nprice_output_per_mtok = 2.0\n"
+
+const MILLION: Usage = Usage { input_tokens: 1_000_000 }
+
+priv fn repo(policy: str, config: str) needs { std.sys.Fs } fails { ek.Fail } {
+    ek.testing.write(".ek/policy.toml", policy)?
+    ek.testing.write(".ek/ek.toml", config)?
+}
+
+test "dates are UTC" {
+    assert date(0) == "1970-01-01"
+    assert date(1_797_634_924) == "2026-12-18"
+    assert date(951_782_400) == "2000-02-29"
+    assert month(0) == "1970-01"
+    assert month(NOW) == "2026-12"
+}
+
+test "since sums calls from a time" {
+    provide { std.sys.MemFs } {
+        ek.testing.write(".ek/ledger.csv", "${HEADER}10,agent,m,1,1,0.5\n20,agent,m,1,1,0.25\n30,agent,m,1,1,\n")?
+        assert since(ek.testing.ROOT, 15) == (0.25, 1)
+    }
+}
+
+test "reads values inside sections only" {
+    let text = "cap_per_day = 9\n[cost]\ncap_per_day = 3 # dollars\n[other]\ncap_per_day = 7\n"
+    assert number(text, "cost", "cap_per_day") == .Some(3.0)
+    assert number(text, "", "cap_per_day") == .Some(9.0)
+}
+
+test "reads string lists" {
+    let text = "[network]\nallow = [\"crates.io\", \"static.crates.io\"] # registries\n"
+    assert list(text, "network", "allow") == ["crates.io", "static.crates.io"]
+    assert list("[network]\nallow = []\n", "network", "allow").is_empty()
+}
+
+test "a zero cap means not set" {
+    provide { std.sys.MemFs } {
+        repo("[cost]\ncap_per_day = 0\ncap_per_month = 50\n", "")?
+        assert read_caps(ek.testing.ROOT) == Caps { per_month: .Some(50.0) }
+    }
+}
+
+test "a reported cost wins over prices" {
+    let p: Option<Prices> = .Some(Prices { input: 1.0, output: 2.0 })
+    let u = Usage { input_tokens: 1_000_000, output_tokens: 500_000 }
+    assert cost_of(u, p) == .Some(2.0)
+    assert cost_of(u, .None) == .None
+    u.reported_cost = .Some(0.5)
+    assert cost_of(u, p) == .Some(0.5)
+}
+
+test "without a cap only the interview runs" {
+    provide { std.sys.MemFs } {
+        repo("[cost]\ncap_per_day = 0\n", "")?
+        assert !ek.testing.failed(try check(ek.testing.ROOT, INTERVIEW, NOW))
+        assert ek.testing.failed(try check(ek.testing.ROOT, "work", NOW))
+    }
+}
+
+test "a cap needs prices" {
+    provide { std.sys.MemFs } {
+        repo("[cost]\ncap_per_day = 1\n", "")?
+        assert ek.testing.failed(try check(ek.testing.ROOT, INTERVIEW, NOW))
+    }
+}
+
+test "the daily brake stops and resets the next day" {
+    provide { std.sys.MemFs } {
+        repo("[cost]\ncap_per_day = 1\n", PRICES)?
+        assert record(ek.testing.ROOT, "work", "m", MILLION, NOW)? == .Some(1.0)
+        assert ek.testing.why(try check(ek.testing.ROOT, "work", NOW)).contains("today")
+        assert !ek.testing.failed(try check(ek.testing.ROOT, "work", NOW + DAY))
+    }
+}
+
+test "the monthly brake counts the whole month" {
+    provide { std.sys.MemFs } {
+        repo("[cost]\ncap_per_month = 2\n", PRICES)?
+        let _ = record(ek.testing.ROOT, "work", "m", MILLION, NOW - 3 * DAY)?
+        assert !ek.testing.failed(try check(ek.testing.ROOT, "work", NOW))
+        let _ = record(ek.testing.ROOT, "work", "m", MILLION, NOW - DAY)?
+        assert ek.testing.why(try check(ek.testing.ROOT, "work", NOW)).contains("month")
+        let s = spent(ek.testing.ROOT, NOW)
+        assert (s.calls, s.today, s.month) == (2, 0.0, 2.0)
+    }
+}
+
+test "the ledger keeps unknown costs visible" {
+    provide { std.sys.MemFs } {
+        repo("", "")?
+        assert record(ek.testing.ROOT, INTERVIEW, "m,odel", Usage { input_tokens: 10, output_tokens: 5 }, NOW)? == .None
+        let text = ek.testing.read(".ek/ledger.csv")?
+        assert text.starts_with(HEADER)
+        assert text.contains(",interview,m odel,10,5,\n")
+        assert spent(ek.testing.ROOT, NOW).unknown == 1
+    }
+}

@@ -1,0 +1,18 @@
+namespace ek
+
+const ARGS: [str; 7] = ["ask", "--from", "agent", "Which", "--to", "maria", "one?"]
+
+test "finds flag values and what is left" {
+    let args = ARGS.to_vec()
+    assert flag_value(args, "--from") == .Some("agent")
+    assert flag_value(args, "--spec") == .None
+    assert flag_value(["init", "--spec"], "--spec") == .None
+    assert positional(args, 1, ["--from", "--to"]) == ["Which", "one?"]
+}
+
+test "the caged command starts after the dashes" {
+    assert after_dashes(["cage", "--", "agent", "--", "x"]) == ["agent", "--", "x"]
+    assert after_dashes(["cage", "agent"]) == ["agent"]
+    assert after_dashes(["cage", "--"]).is_empty()
+    assert after_dashes(["cage"]).is_empty()
+}

@@ -1,0 +1,113 @@
+/// The approved policy: `.ek/policy.toml` may only change with a human's
+/// approval.
+///
+/// `ek policy approve` stores the SHA-256 of the policy in ek's config
+/// directory on the host, outside the repository and never mounted in the
+/// cage. Before the cage or the interview runs, and while the cage runs, ek
+/// compares the policy with that hash. On a difference everything stops and
+/// a question opens for a human.
+namespace ek.policy
+
+pub const POLICY: str = ".ek/policy.toml"
+
+/// Opened (once) when the policy differs from the approved one.
+pub const QUESTION: str = "The policy in .ek/policy.toml changed without approval, so ek stopped: no cage and no model calls. Review the change; if it is right, run 'ek policy approve', if not, restore the file and answer this question. Approving answers it for you."
+
+/// SHA-256 of `data` as lowercase hex.
+pub fn sha256_hex(data: [u8]) -> str { std.enc.hex_str(std.crypto.sha256(data)) }
+
+/// Hash of the repository's policy. Line endings are normalized, so a
+/// checkout with CRLF and one with LF give the same hash.
+pub fn current_hash(root: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    let path = std.path.join(root, POLICY)
+    let raw = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "$path: $kind" },
+    }
+    let normalized: Vec<u8> = Vec.with_capacity(raw.len())
+    for i in 0..raw.len() {
+        if raw[i] == '\r' && i + 1 < raw.len() && raw[i + 1] == '\n' { continue }
+        normalized.push(raw[i])
+    }
+    sha256_hex(normalized)
+}
+
+/// ek's config directory on the host: `EK_CONFIG_DIR`, else `%APPDATA%\ek`
+/// on Windows, else `$XDG_CONFIG_HOME/ek`, else `~/.config/ek`.
+pub fn config_dir() -> str needs { std.sys.Env } fails { ek.Fail } {
+    if ek.env("EK_CONFIG_DIR") is .Some(d) { return d.clone() }
+    if std.os.target() is .Windows {
+        if ek.env("APPDATA") is .Some(d) { return std.path.join(d, "ek") }
+    }
+    if ek.env("XDG_CONFIG_HOME") is .Some(d) { return std.path.join(d, "ek") }
+    let home = ek.env("HOME") ?? ek.env("USERPROFILE") ?? fail ek.Fail { why: "cannot find a config directory: set EK_CONFIG_DIR" }
+    std.path.join(home, ".config/ek")
+}
+
+/// Where the approved hash of this repository's policy is kept.
+priv fn approval_file(config: str, root: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    let id = sha256_hex(std.text.lower(ek.cage.host_path(root)?))
+    std.path.join(config, "approved/${id[..16]}.sha256")
+}
+
+/// The approved hash, if a human approved a policy for this repository.
+pub fn approved_in(config: str, root: str) -> Option<str> needs { std.sys.Fs } fails { ek.Fail } {
+    let text = ek.read_text(approval_file(config, root)?) ?? ""
+    let words = std.text.split_whitespace(text)
+    words.get_cloned(0)
+}
+
+/// Records the current policy as approved and returns its hash.
+pub fn approve_in(config: str, root: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ek.Fail }
+{
+    let hash = current_hash(root)?
+    ek.write_text(approval_file(config, root)?, "$hash  ${ek.cage.host_path(root)?}\n")?
+    // Approving is the answer to the question ek opened when it stopped.
+    let open: Vec<str> = ek.questions.open_ids_with_text(root, QUESTION) ?? []
+    for id in open {
+        ek.questions.answer(root, id, "Approved with 'ek policy approve' (hash ${ek.short(hash)}).")?
+    }
+    hash
+}
+
+/// The approved hash when the policy is approved. Otherwise opens
+/// the question (unless it is already open) and fails with why ek stopped.
+pub fn check_in(config: str, root: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ek.Fail } {
+    let current = current_hash(root)?
+    let approved = approved_in(config, root)?
+    if approved is .Some(ok) && ok == current { return current }
+    let id = open_question(root)?
+    let why = if approved is .None {
+        "no policy is approved for this repository"
+    } else {
+        ".ek/policy.toml changed without approval"
+    }
+    fail ek.Fail { why: "$why. Review .ek/policy.toml and run 'ek policy approve' (question $id)." }
+}
+
+/// Opens the policy question for a human, or returns the open one.
+pub fn open_question(root: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { ek.Fail } {
+    let open = ek.questions.open_ids_with_text(root, QUESTION)?
+    if open.get_cloned(0) is .Some(id) { return id.clone() }
+    ek.questions.ask(root, "ek", "human", QUESTION)?
+}
+
+pub fn approve(root: str) -> str
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { ek.Fail }
+{
+    approve_in(config_dir()?, root)?
+}
+
+pub fn check(root: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Env } fails { ek.Fail } {
+    check_in(config_dir()?, root)?
+}
+
+/// `ek policy`: is the current policy approved?
+pub fn status(root: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ek.Fail } {
+    let current = current_hash(root)?
+    match approved_in(config_dir()?, root)? {
+        .Some(ok) if ok == current => ek.say("Policy approved (${ek.short(current)})."),
+        .Some(ok) => ek.say("Policy changed without approval: approved ${ek.short(ok)}, now ${ek.short(current)}. Review .ek/policy.toml and run 'ek policy approve'."),
+        .None => ek.say("No approved policy. Review .ek/policy.toml and run 'ek policy approve'."),
+    }
+}

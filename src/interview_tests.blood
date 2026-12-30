@@ -1,0 +1,85 @@
+namespace ek.interview
+
+/// Replies with `reply` and keeps the prompt it got in `/seen`.
+priv layer Fake(reply: str): Model needs { std.sys.Fs } {
+    fn name() -> str { "fake" }
+    fn complete(_system: str, user: str) -> Completion fails { ek.Fail } {
+        ek.write_text("/seen", user)?
+        Completion { text: reply.clone(), usage: ek.cost.Usage { input_tokens: 1000, output_tokens: 100 } }
+    }
+}
+
+const ONE: str = r#"{"questions": [{"item": "Framework", "question": "Which web framework?"}]}"#
+const TWO: str = r#"{"questions": [{"item": "Framework", "question": "Which web framework?"}, {"item": "Cost cap", "question": "What is the daily cost cap?"}]}"#
+const NOTHING: str = r#"{"questions": []}"#
+
+priv fn planted() needs { std.sys.Fs, std.sys.Stdio } fails { ek.Fail } {
+    ek.testing.write("SPEC.md", "# Spec\n\nWritten in Go.\n")?
+    ek.seed.plant(ek.testing.ROOT, .Some("SPEC.md"))?
+}
+
+test "parses fenced JSON" {
+    assert parse_reply("```json\n$ONE\n```")? == [Ask { item: "Framework", question: "Which web framework?" }]
+}
+
+test "an empty list means nothing to ask" { assert parse_reply(NOTHING)?.is_empty() }
+
+test "rejects what is not JSON" {
+    assert ek.testing.failed(try parse_reply("I think you should ask about the framework."))
+}
+
+test "the prompt carries spec, checklist and answers" {
+    let known: Vec<ek.questions.Question> = [ek.questions.Question {
+        id: "0001", path: "", status: "answered", asked_by: "human", assignee: "human",
+        text: "Cost cap?", answer: "10 USD a day",
+    }]
+    let p = build_prompt("- [ ] Language", "Written in Go.", known)
+    assert p.contains("- [ ] Language")
+    assert p.contains("Written in Go.")
+    assert p.contains("A: 10 USD a day")
+}
+
+test "opens questions from the model and skips duplicates" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Fake(TWO) } {
+        planted()?
+        let _ = ek.questions.ask(ek.testing.ROOT, "human", "human", "Which web framework?")?
+        let out = run(ek.testing.ROOT)?
+        assert out.opened == ["0002"]
+        assert out.cost == .None
+        assert ek.testing.read(".ek/ledger.csv")?.contains(",interview,fake,1000,100,")
+        let seen = ek.read_text("/seen")?
+        assert seen.contains("Written in Go.")
+        assert seen.contains("Which web framework?")
+    }
+}
+
+test "running twice does not repeat questions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Fake(ONE) } {
+        planted()?
+        assert run(ek.testing.ROOT)?.opened == ["0001"]
+        assert run(ek.testing.ROOT)?.opened.is_empty()
+    }
+}
+
+test "needs a spec" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Fake(NOTHING) } {
+        ek.seed.plant(ek.testing.ROOT, .None)?
+        assert ek.testing.failed(try run(ek.testing.ROOT))
+    }
+}
+
+test "the brake stops the call before the model" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, Fake(NOTHING) } {
+        planted()?
+        ek.testing.write(".ek/policy.toml", "[cost]\ncap_per_day = 1\n")?
+        assert ek.testing.why(try run(ek.testing.ROOT)).contains("prices")
+        assert !ek.exists("/seen")
+    }
+}
+
+test "reads usage and the reported cost" {
+    let v = std.json.Value.parse(r#"{"choices": [{"message": {"content": "hi"}}], "usage": {"prompt_tokens": 12, "completion_tokens": 3, "cost": 0.0021}}"#)?
+    let c = parse_completion(v)?
+    assert c.text == "hi"
+    assert c.usage == ek.cost.Usage { input_tokens: 12, output_tokens: 3, reported_cost: .Some(0.0021) }
+}

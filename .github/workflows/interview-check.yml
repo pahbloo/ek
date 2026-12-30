@@ -22,15 +22,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
+      - uses: ./.github/actions/blood
+      - run: mkdir -p target && blood build -o target/ek
       - name: Run a round's interview in an empty repository
         env:
           EK_API_KEY: ${{ secrets.EK_API_KEY }}
           EK_MODEL: ${{ inputs.model }}
           EK_API_BASE: ${{ inputs.api_base }}
         run: |
-          ek="$PWD/target/release/ek"
+          ek="$PWD/target/ek"
           mkdir -p "$RUNNER_TEMP/round" && cd "$RUNNER_TEMP/round"
           cp "$GITHUB_WORKSPACE/exercises/${{ inputs.exercise }}/spec.md" SPEC.md
           "$ek" init --spec SPEC.md

@@ -1,0 +1,105 @@
+/// Small helpers every module uses: one error type, files, output and time.
+namespace ek
+
+/// Why a command stopped, in words for a person. `main` prints it after `error: `.
+@derive(Eq)
+pub struct Fail {
+    pub why: str,
+}
+
+impl Show for Fail {
+    fn show(x: Self, mut s: str) { s.push(x.why) }
+}
+
+pub fn read_text(path: str) -> str needs { std.sys.Fs } fails { Fail } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail Fail { why: "$path: $kind" },
+        std.Malformed { .. } => fail Fail { why: "$path: not valid UTF-8" },
+    }
+}
+
+/// Replaces the file at `path`, making its directory first. New files get the usual
+/// permissions (`0644`), so other users, such as one in the cage, can read them.
+pub fn write_text(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
+    put(path, text, .Truncate)?
+}
+
+/// Adds `text` to the end of the file at `path` in one write, creating it when missing.
+pub fn append_text(path: str, text: str) needs { std.sys.Fs } fails { Fail } {
+    put(path, text, .Append)?
+}
+
+priv fn put(path: str, text: str, how: std.sys.OpenHow) needs { std.sys.Fs } fails { Fail } {
+    try {
+        let dir = std.path.parent(path) ?? ""
+        if !dir.is_empty() { std.sys.Fs.make_dir_all(dir)? }
+        let fd = std.sys.Fs.open(path, how)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Fail { why: "$path: $kind" },
+    }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The Markdown files of a queue directory, without its README, as full paths in name order.
+pub fn entries(dir: str) -> Vec<str> needs { std.sys.Fs } fails { Fail } {
+    let found = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => fail Fail { why: "$dir: $kind" },
+    }
+    let out: Vec<str> = []
+    for e in found {
+        if e.name.ends_with(".md") && e.name != "README.md" { out.push(std.path.join(dir, e.name)) }
+    }
+    out.sort()
+    out
+}
+
+/// Prints a line. A closed pipe is not worth an error.
+pub fn say(line: str) needs { std.sys.Stdio } { put_out("$line\n") }
+
+pub fn put_out(text: str) needs { std.sys.Stdio } {
+    let _ = std.sys.Stdio.write_out_or_broken_pipe(text) ?? false
+}
+
+/// Seconds since 1970 in UTC.
+pub fn now() -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns < 0 { 0 } else { ns.to_u64() / 1_000_000_000 }
+}
+
+/// `n` with at least four digits, as ids are written.
+pub fn four(n: u64) -> str {
+    let s = ""
+    std.text.push_pad_start(mut s, "$n", 4, std.text.Char('0'))
+    s
+}
+
+/// The shortest text of a number: `1.5`, `50`.
+pub fn number(x: f64) -> str {
+    let s = ""
+    std.text.push_f64_shortest_compact(mut s, x)
+    s
+}
+
+/// Text after `prefix`, or `None` when `s` does not start with it.
+pub fn after(s: str, prefix: str) -> Option<str> {
+    if s.starts_with(prefix) { .Some(s[prefix.len()..].clone()) } else { .None }
+}
+
+/// `s` with its first `from` replaced by `to`.
+pub fn replace_first(s: str, from: str, to: str) -> str {
+    let at = s.find(from) catch { NotFound { .. } => return s.clone() }
+    "${s[..at]}$to${s[at + from.len()..]}"
+}
+
+/// The first 12 characters of a hash, for people to read.
+pub fn short(hash: str) -> str {
+    if hash.len() <= 12 { hash.clone() } else { hash[..12].clone() }
+}
+
+/// An environment variable, `None` when missing or empty.
+pub fn env(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}

@@ -1,0 +1,41 @@
+/// Writes `seed_files.blood` from `seed/`. Blood cannot embed a file in the
+/// binary, so the seed is copied into source: after changing `seed/`, run
+/// `blood run ek.embed.main` in the repository. A test fails when they differ.
+namespace ek.embed
+
+/// (constant, file under `seed/`)
+const SOURCES: [(str, str); 8] = [
+    ("AGENTS", "AGENTS.md"),
+    ("GOAL", "goal.md"),
+    ("CHECKLIST", "checklist.md"),
+    ("POLICY", "policy.toml"),
+    ("QUESTIONS", "questions.md"),
+    ("JOURNAL", "journal.md"),
+    ("BACKLOG", "backlog.md"),
+    ("LOOP_WORK", "loop-work.md"),
+]
+
+/// The source of `seed_files.blood` for the files in `dir`.
+pub fn render(dir: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    let out = "/// Generated from seed/ by `blood run ek.embed.main`. Do not edit.\nnamespace ek.seed_files\n"
+    for (name, file) in SOURCES {
+        // A checkout on Windows may have CRLF; the seed is planted with LF.
+        let text = ek.read_text(std.path.join(dir, file))?.replace("\r\n", "\n")
+        out.push("\npub const $name: str = r###\"$text\"###\n")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        try {
+            ek.write_text("src/seed_files.blood", render("seed")?)?
+            0
+        } catch {
+            ek.Fail { why } => {
+                std.sys.Stdio.eprintln("error: $why")
+                1
+            },
+        }
+    }
+}

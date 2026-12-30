@@ -1,14 +1,14 @@
 name: Release
 
-# Releases whatever version Cargo.toml declares, once.
+# Releases whatever version package.blood declares, once.
 # When a push to main carries a version that has no tag yet, this workflow
-# builds the binaries, creates the tag and the GitHub release (notes taken
-# from CHANGELOG.md), and publishes to crates.io.
+# builds the binaries, then creates the tag and the GitHub release (notes taken
+# from CHANGELOG.md) with their checksums in SHA256SUMS.txt.
 # Merging a version's pull request is the human approval for its release.
 on:
   push:
     branches: [main]
-    paths: [Cargo.toml, CHANGELOG.md, .github/workflows/release.yml]
+    paths: [package.blood, CHANGELOG.md, .github/workflows/release.yml]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +26,8 @@ jobs:
           fetch-depth: 0
       - id: v
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          version=$(sed -n 's/^ *version: "\(.*\)"/\1/p' package.blood | head -1)
+          test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
             echo "new=false" >> "$GITHUB_OUTPUT"
@@ -44,6 +45,10 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             bin: ek
+          # Podman and Docker on Apple Silicon run the proxy image on arm64.
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            bin: ek
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             bin: ek.exe
@@ -53,15 +58,19 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test
-      - run: cargo build --release
+      - uses: ./.github/actions/blood
+      - run: blood test
+      - run: mkdir -p target && blood build -o "target/${{ matrix.bin }}"
+        shell: bash
+        env:
+          # Runs on any CPU of the architecture, not only recent ones.
+          BLOOD_CPU: generic
       - name: Package
         shell: bash
         run: |
           name="ek-v${{ needs.version.outputs.version }}-${{ matrix.target }}"
           mkdir "$name"
-          cp "target/release/${{ matrix.bin }}" README.md LICENSE-MIT LICENSE-APACHE "$name/"
+          cp "target/${{ matrix.bin }}" README.md LICENSE-MIT LICENSE-APACHE "$name/"
           if [ "${{ runner.os }}" = "Windows" ]; then 7z a "$name.zip" "$name"; else tar czf "$name.tar.gz" "$name"; fi
       - uses: actions/upload-artifact@v4
         with:
@@ -77,6 +86,8 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Checksums (the proxy image checks them, see src/cage.blood)
+        run: cd dist && sha256sum ek-v* > SHA256SUMS.txt
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v v="${{ needs.version.outputs.version }}" '
@@ -91,13 +102,3 @@ jobs:
           name: ek ${{ needs.version.outputs.version }}
           body_path: notes.md
           files: dist/*
-
-  crates-io:
-    needs: [version, release]
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo publish
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

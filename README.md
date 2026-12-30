@@ -15,15 +15,18 @@ ek has two parts:
 - **The seed**: the minimal harness the motor plants with `ek init`. It is mostly
   text, and it grows into each project's own harness.
 
-Status: version 0.0.6. The seed, the question queue, the interview, the cost
+Status: version 0.0.7, written in [Blood](https://github.com/anomalyco/blood), a
+pre-alpha language: see [docs/decisions.md](docs/decisions.md) for what that means. The seed, the question queue, the interview, the cost
 ledger and brake, the cage, the approved policy, the backlog and the first work
 loop exist so far.
 See [docs/roadmap.md](docs/roadmap.md).
 
 ## Quick start
 
+Download `ek` from the [latest release](https://github.com/pahbloo/ek/releases/latest)
+(Linux, macOS on Apple Silicon, Windows) and put it on your `PATH`. Then:
+
 ```sh
-cargo install --path .
 cd /path/to/your/repo
 ek init --spec SPEC.md
 ek questions

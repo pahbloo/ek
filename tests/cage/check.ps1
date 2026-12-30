@@ -7,7 +7,7 @@
 #
 # Uses a fake API key and an API address that does not exist: it costs nothing
 # and never calls a real model. It does download two images the first time and
-# builds the proxy image from the released crate (a few minutes, once).
+# builds the proxy image from the released binary (once).
 
 param(
     [string]$Runtime = "",

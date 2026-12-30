@@ -1,0 +1,64 @@
+namespace ek.cage
+
+priv fn plan() -> Plan {
+    Plan {
+        runtime: "docker",
+        repo: "/home/me/proj",
+        names: Names.for_repo("/home/me/proj"),
+        proxy_image: "ek-proxy:test",
+        cage_image: "debian:stable-slim",
+        api_base: "https://api.deepseek.com",
+        model: .None,
+        command: ["opencode", "run"],
+        interactive: false,
+        policy_hash: "abc123",
+    }
+}
+
+/// The arguments that follow each `flag`.
+priv fn after_flag(args: Vec<str>, flag: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 1..args.len() {
+        if args[i - 1] == flag { out.push(args[i].clone()) }
+    }
+    out
+}
+
+test "names are stable per repository" {
+    let a = Names.for_repo("/home/me/proj")
+    assert a == Names.for_repo("/HOME/me/proj")
+    assert a != Names.for_repo("/home/me/other")
+    assert a.network.starts_with("ek-net-")
+    assert a.proxy.starts_with("ek-proxy-")
+    // The name ek 0.0.3 to 0.0.6 gave this path. Its volume holds the
+    // spending so far, so a new name would forget it.
+    assert Names.for_repo("/tmp/c1/repo").volume == "ek-state-3cfdf26a"
+}
+
+test "the key travels by name, never by value" {
+    let p = plan()
+    let cage = after_flag(cage_args(p), "-e")
+    assert after_flag(proxy_args(p), "-e").contains("EK_API_KEY")
+    assert cage.contains("EK_API_KEY=$PLACEHOLDER_KEY")
+}
+
+test "the cage joins only the internal network" {
+    let p = plan()
+    let args = cage_args(p)
+    assert after_flag(args, "--network") == [p.names.network.clone()]
+    assert after_flag(proxy_args(p), "--network") == [p.names.outside.clone()]
+    assert args[args.len() - 2..].to_vec() == ["opencode", "run"]
+}
+
+test "the cage talks to the model through the proxy" {
+    let names = plan().names
+    let env = cage_env(names)
+    assert env.contains("HTTPS_PROXY=http://${names.proxy}:8080")
+    assert env.contains("OPENAI_BASE_URL=http://${names.proxy}:8080/model")
+    assert env.contains("NO_PROXY=${names.proxy}")
+}
+
+test "windows paths lose the verbatim prefix" {
+    assert windows_path(r"\\?\C:\me\proj") == r"C:\me\proj"
+    assert windows_path(r"C:\me\proj") == r"C:\me\proj"
+}
