@@ -1,0 +1,325 @@
+/// `ek cage -- <command>`: runs a command, usually a coding agent, in a
+/// container that can reach nothing but ek's proxy.
+///
+/// Per repository, ek keeps:
+/// - an internal network `ek-net-<id>`, with no route to the internet;
+/// - an ordinary network `ek-out-<id>` that only the sidecar joins (some
+///   runtimes, like rootless Podman, cannot attach a container on their
+///   default network to a second one);
+/// - a volume `ek-state-<id>` with the proxy's own copy of policy and ledger;
+/// - while the cage runs, a sidecar `ek-proxy-<id>` on both networks. It
+///   holds the API key.
+///
+/// The cage joins only the internal network. Its proxy settings point at the
+/// sidecar, and its model API settings point at the sidecar's `/model/` path
+/// with a placeholder key. If the runtime cannot make an internal network,
+/// ek refuses to start rather than run an open cage.
+namespace ek.cage
+
+/// Runtimes in order of preference.
+const RUNTIMES: [str; 3] = ["wslc", "podman", "docker"]
+
+/// The key the cage sees. Not a secret: the proxy replaces it.
+pub const PLACEHOLDER_KEY: str = "ek-cage-placeholder"
+
+/// Builds the sidecar image from the released Linux binary when no image is given.
+const PROXY_DOCKERFILE: str = r#"FROM debian:stable-slim
+ARG EK_VERSION
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
+    && arch=$(uname -m) \
+    && name=ek-v$EK_VERSION-$arch-unknown-linux-gnu \
+    && cd /tmp \
+    && curl -fsSLO https://github.com/pahbloo/ek/releases/download/v$EK_VERSION/$name.tar.gz \
+    && curl -fsSLO https://github.com/pahbloo/ek/releases/download/v$EK_VERSION/SHA256SUMS.txt \
+    && grep $name.tar.gz SHA256SUMS.txt | sha256sum -c - \
+    && tar xzf $name.tar.gz \
+    && install -m 755 $name/ek /usr/local/bin/ek \
+    && rm -rf /tmp/ek-* /tmp/SHA256SUMS.txt \
+    && apt-get purge -y --auto-remove curl \
+    && rm -rf /var/lib/apt/lists/*
+ENTRYPOINT ["ek", "proxy"]
+"#
+
+/// Names of everything ek creates for one repository.
+@derive(Eq)
+pub struct Names {
+    pub network: str,
+    pub outside: str,
+    pub volume: str,
+    pub proxy: str,
+    pub cage: str,
+}
+
+/// The id keeps the names ek had before 0.0.7, so the proxy's ledger in the
+/// volume survives the upgrade: SipHash-1-3 of the path and an end mark.
+pub fn Names.for_repo(repo: str) -> Names {
+    let data = std.bytes.of_str(std.text.lower(repo))
+    data.push(255)
+    let hash = std.crypto.siphash13(0, 0, data)
+    let id = std.text.fmt_hex_u64(hash & 0xffff_ffff, 8)
+    Names {
+        network: "ek-net-$id",
+        outside: "ek-out-$id",
+        volume: "ek-state-$id",
+        proxy: "ek-proxy-$id",
+        cage: "ek-cage-$id",
+    }
+}
+
+/// Settings for one cage run.
+pub struct Plan {
+    pub runtime: str,
+    pub repo: str,
+    pub names: Names,
+    pub proxy_image: str,
+    pub cage_image: str,
+    pub api_base: str,
+    /// `EK_MODEL`, handed to the cage when set.
+    pub model: Option<str>,
+    pub command: Vec<str>,
+    pub interactive: bool,
+    /// Hash of the approved policy; the proxy refuses everything once the
+    /// repository's policy differs from it.
+    pub policy_hash: str,
+}
+
+/// Arguments that start the sidecar on the outside network. It joins the
+/// internal network right after.
+pub fn proxy_args(p: Plan) -> Vec<str> {
+    [
+        "run", "-d", "--name", p.names.proxy.clone(), "--network", p.names.outside.clone(),
+        "-v", "${p.repo}:/repo", "-v", "${p.names.volume}:/state",
+        // The key is inherited from ek's environment by name, so it never
+        // appears on a command line.
+        "-e", "EK_API_KEY",
+        "-e", "EK_API_BASE=${p.api_base}",
+        "-e", "EK_REPO=/repo",
+        "-e", "EK_STATE=/state",
+        "-e", "EK_POLICY_HASH=${p.policy_hash}",
+        p.proxy_image.clone(),
+    ]
+}
+
+/// Environment of the cage, as `NAME=value`: everything goes through the sidecar.
+pub fn cage_env(names: Names) -> Vec<str> {
+    let proxy = "http://${names.proxy}:8080"
+    let model = "$proxy${ek.proxy.MODEL_PREFIX}"
+    [
+        "HTTPS_PROXY=$proxy", "https_proxy=$proxy", "HTTP_PROXY=$proxy", "http_proxy=$proxy",
+        "NO_PROXY=${names.proxy}", "no_proxy=${names.proxy}",
+        "OPENAI_BASE_URL=$model", "OPENAI_API_BASE=$model", "ANTHROPIC_BASE_URL=$model", "EK_API_BASE=$model",
+        "OPENAI_API_KEY=$PLACEHOLDER_KEY", "ANTHROPIC_API_KEY=$PLACEHOLDER_KEY", "EK_API_KEY=$PLACEHOLDER_KEY",
+        "EK_CAGE=1",
+    ]
+}
+
+/// Arguments that run the command in the cage.
+pub fn cage_args(p: Plan) -> Vec<str> {
+    let a: Vec<str> = ["run", "--rm", "--name", p.names.cage.clone()]
+    if p.interactive { a.push("-it") }
+    for s in ["--network", p.names.network.clone(), "-v", "${p.repo}:/work", "-w", "/work"] { a.push(s.clone()) }
+    for v in cage_env(p.names) {
+        a.push("-e")
+        a.push(v.clone())
+    }
+    if p.model is .Some(m) {
+        a.push("-e")
+        a.push("EK_MODEL=$m")
+    }
+    a.push(p.cage_image.clone())
+    for c in p.command { a.push(c.clone()) }
+    a
+}
+
+/// Absolute repository path in a form container runtimes accept: on Windows,
+/// with `\` and without the `\\?\` prefix.
+pub fn host_path(path: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    let abs = std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "$path: $kind" },
+    }
+    if std.os.target() is .Windows { windows_path(abs) } else { abs }
+}
+
+pub fn windows_path(abs: str) -> str {
+    let s = abs.replace("/", "\\")
+    ek.after(s, r"\\?\") ?? s
+}
+
+priv fn command(bin: str, args: Vec<str>) -> std.sys.Command {
+    let c = std.sys.command(bin)
+    for a in args { std.sys.arg(mut c, a) }
+    c
+}
+
+/// Runs a command without showing it. `None` when it could not start.
+priv fn quiet(bin: str, args: Vec<str>) -> Option<std.sys.Output> needs { std.sys.Process } {
+    match (try std.sys.Process.run_status(command(bin, args))) { .Ok(out) => .Some(out), .Err(_) => .None }
+}
+
+priv fn works(bin: str, args: Vec<str>) -> bool needs { std.sys.Process } {
+    let out = quiet(bin, args)
+    out is .Some(o) && ok(o.status)
+}
+
+priv fn ok(e: std.sys.Exit) -> bool { e is .Code { code } && code == 0 }
+
+priv fn run(bin: str, args: Vec<str>) needs { std.sys.Process } fails { ek.Fail } {
+    let out = std.sys.Process.run_status(command(bin, args)) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "$bin: $kind" },
+    }
+    if !ok(out.status) {
+        let what = args.get_cloned(0) ?? ""
+        fail ek.Fail { why: "$bin $what: ${out.stderr.trim()}" }
+    }
+}
+
+/// Runs a command on this terminal and returns its exit code.
+priv fn attached(bin: str, args: Vec<str>) -> u8 needs { std.sys.Process } fails { ek.Fail } {
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str(bin))]
+    for a in args { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
+    let exit = std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "$bin: $kind" },
+    }
+    match exit { .Code { code } => code, _ => 1 }
+}
+
+/// `EK_RUNTIME`, or the first runtime in `RUNTIMES` that answers.
+priv fn find_runtime() -> str needs { std.sys.Process, std.sys.Env } fails { ek.Fail } {
+    if ek.env("EK_RUNTIME") is .Some(rt) { return rt.clone() }
+    for rt in RUNTIMES {
+        if works(rt, ["--version"]) { return rt.clone() }
+    }
+    fail ek.Fail { why: "no container runtime found: install WSL containers (wslc), Podman or Docker" }
+}
+
+priv fn ensure_network(rt: str, name: str, internal: bool) needs { std.sys.Process } fails { ek.Fail } {
+    if works(rt, ["network", "inspect", name.clone()]) { return }
+    let args: Vec<str> = ["network", "create"]
+    if internal { args.push("--internal") }
+    args.push(name.clone())
+    run(rt, args) catch {
+        ek.Fail { why } => {
+            if internal {
+                fail ek.Fail { why: "$rt cannot create an internal network, so ek will not open the cage: $why" }
+            }
+            fail ek.Fail { why: why.clone() }
+        },
+    }
+}
+
+priv fn ensure_volume(rt: str, name: str) needs { std.sys.Process } fails { ek.Fail } {
+    if works(rt, ["volume", "inspect", name.clone()]) { return }
+    run(rt, ["volume", "create", name.clone()])?
+}
+
+priv fn ensure_proxy_image(rt: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } fails { ek.Fail }
+{
+    if ek.env("EK_PROXY_IMAGE") is .Some(image) { return image.clone() }
+    let tag = "ek-proxy:${ek.VERSION}"
+    if works(rt, ["image", "inspect", tag.clone()]) { return tag }
+    std.sys.Stdio.eprintln("Building the proxy image $tag (once per ek version)...")
+    let dir = std.path.join(std.sys.temp_dir(), "ek-proxy-build-${ek.VERSION}")
+    ek.write_text(std.path.join(dir, "Dockerfile"), PROXY_DOCKERFILE)?
+    let code = attached(rt, ["build", "-t", tag.clone(), "--build-arg", "EK_VERSION=${ek.VERSION}", dir])?
+    if code != 0 { fail ek.Fail { why: "$rt build of $tag failed" } }
+    tag
+}
+
+priv fn wait_for_proxy(rt: str, name: str) needs { std.sys.Process, std.sys.Clock } fails { ek.Fail } {
+    for _ in 0..60 {
+        if quiet(rt, ["logs", name.clone()]) is .Some(o) {
+            let text = "${o.stdout}${o.stderr}"
+            if text.contains("listening") { return }
+            if text.contains("EK_API_KEY is not set") || text.contains("error") {
+                fail ek.Fail { why: "the proxy did not start: ${text.trim()}" }
+            }
+        }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail ek.Fail { why: "the proxy did not start within 30 seconds" }
+}
+
+pub fn api_base() -> str needs { std.sys.Env } {
+    no_slash(ek.env("EK_API_BASE") ?? "https://openrouter.ai/api/v1")
+}
+
+/// Runs `command` in the cage and returns its exit code.
+pub fn run_cage(root: str, command: Vec<str>) -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.tasks.Tasks } fails { ek.Fail }
+{
+    if command.is_empty() { fail ek.Fail { why: "usage: ek cage -- <command> [args]" } }
+    if !ek.exists(std.path.join(root, ".ek")) { fail ek.Fail { why: "no .ek/ here. Run 'ek init' first." } }
+    if ek.env("EK_API_KEY") is .None {
+        fail ek.Fail { why: "EK_API_KEY is not set: the proxy needs it to call the model" }
+    }
+    let policy_hash = ek.policy.check(root)?
+    let repo = host_path(root)?
+    let runtime = find_runtime()?
+    let names = Names.for_repo(repo)
+    ensure_network(runtime, names.network, true)?
+    ensure_network(runtime, names.outside, false)?
+    ensure_volume(runtime, names.volume)?
+    let config = ek.read_text(std.path.join(root, ".ek/ek.toml")) ?? ""
+    let image = ek.cost.value(config, "", "cage_image") ?? ""
+    let p = Plan {
+        proxy_image: ensure_proxy_image(runtime)?,
+        cage_image: if image.is_empty() { "debian:stable-slim" } else { image },
+        api_base: api_base(),
+        model: ek.env("EK_MODEL"),
+        interactive: std.sys.Stdio.is_tty(0),
+        policy_hash,
+        runtime,
+        repo,
+        names,
+        command: command.clone(),
+    }
+    remove(p.runtime, p.names.cage)
+    remove(p.runtime, p.names.proxy)
+    run(p.runtime, proxy_args(p))?
+    defer remove(p.runtime, p.names.proxy)
+    run(p.runtime, ["network", "connect", p.names.network.clone(), p.names.proxy.clone()])?
+    wait_for_proxy(p.runtime, p.names.proxy)?
+    std.sys.Stdio.eprintln("ek cage: ${p.cage_image} on ${p.runtime} (network ${p.names.network})")
+    let done = std.sync.Atomic.new(false)
+    scope {
+        let watcher = fork { watch_policy(root, p, done) }
+        let status = try attached(p.runtime, cage_args(p))
+        done.store(true, .SeqCst)
+        if watcher.join_ok() is .Some(stopped) { fail ek.Fail { why: stopped.clone() } }
+        status?
+    }
+}
+
+priv fn remove(rt: str, name: str) needs { std.sys.Process } {
+    let _ = quiet(rt, ["rm", "-f", name.clone()])
+}
+
+/// While the cage runs, checks the policy every second. On a change it stops
+/// the cage and the proxy, opens the question, and returns why.
+priv fn watch_policy(root: str, p: Plan, done: std.sync.Atomic<bool>) -> Option<str>
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+{
+    let ticks: u64 = 0
+    while !done.load(.SeqCst) {
+        if ticks % 10 == 0 && (ek.policy.current_hash(root) ?? "") != p.policy_hash {
+            remove(p.runtime, p.names.cage)
+            remove(p.runtime, p.names.proxy)
+            let id = ek.policy.open_question(root) catch { e => "$e" }
+            return .Some(".ek/policy.toml changed while the cage ran, so ek stopped it. Review the change and run 'ek policy approve' (question $id).")
+        }
+        // Short sleeps, so the cage's end is noticed at once.
+        std.sys.Clock.sleep(std.time.millis(100))
+        ticks += 1
+    }
+    .None
+}
+
+/// `url` without `/` at its end.
+priv fn no_slash(url: str) -> str {
+    let n = url.len()
+    while n > 0 && url.byte(n - 1) == '/' { n -= 1 }
+    url[..n].clone()
+}

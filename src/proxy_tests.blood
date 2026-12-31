@@ -1,0 +1,301 @@
+namespace ek.proxy
+
+const PRICES: str = "price_input_per_mtok = 1.0\nprice_output_per_mtok = 2.0\n"
+const CALL: str = r#"{"model":"m1","stream":true,"messages":[]}"#
+const REPLY: str = "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":1000000,\"completion_tokens\":0}}\n\ndata: [DONE]\n\n"
+
+test "the allowlist matches hosts and wildcards" {
+    let allow = ["crates.io", "*.github.com"].to_vec()
+    assert host_allowed("crates.io", allow)
+    assert host_allowed("CRATES.IO.", allow)
+    assert !host_allowed("evil-crates.io", allow)
+    assert !host_allowed("static.crates.io", allow)
+    assert host_allowed("api.github.com", allow)
+    assert !host_allowed("github.com", allow)
+    assert !host_allowed("notgithub.com", allow)
+    assert !host_allowed("", allow)
+    assert !host_allowed(".", allow)
+}
+
+test "a target splits into host and port" {
+    assert split_target("a.test:22") == ("a.test", "22")
+    assert split_target("a.test") == ("a.test", "443")
+    assert split_target("[::1]:443") == ("::1", "443")
+}
+
+test "asks for usage in streamed chat completions" {
+    let body = std.bytes.of_str(CALL)
+    let v = std.json.Value.parse_bytes(ensure_stream_usage("/v1/chat/completions", body))?
+    assert ek.json.at(v, ["stream_options", "include_usage"]) == .Some(std.json.Value.Bool { value: true })
+    let plain = std.bytes.of_str(r#"{"model":"m","messages":[]}"#)
+    assert ensure_stream_usage("/v1/chat/completions", plain) == plain
+    assert ensure_stream_usage("/v1/messages", body) == body
+}
+
+test "meters OpenAI and Anthropic streams" {
+    let m = Meter {}
+    m.feed(b"data: {\"choices\":[]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":120,")
+    m.feed(b"\"completion_tokens\":30}}\n\ndata: [DONE]\n\n")
+    m.finish()
+    assert (m.usage.input_tokens, m.usage.output_tokens) == (120, 30)
+
+    let a = Meter {}
+    a.feed(b"event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":50,\"cache_read_input_tokens\":10,\"output_tokens\":1}}}\n\n")
+    a.feed(b"event: message_delta\ndata: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":42}}\n\n")
+    a.finish()
+    assert (a.usage.input_tokens, a.usage.output_tokens) == (60, 42)
+}
+
+test "meters plain JSON with a reported cost" {
+    let m = Meter {}
+    m.feed(b"{\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"cost\":0.01}}")
+    m.finish()
+    assert m.usage.reported_cost == .Some(0.01)
+    assert m.usage.input_tokens == 7
+}
+
+test "decisions come from the snapshot, not the repository" {
+    provide { std.sys.MemFs } {
+        repo("/repo", "[cost]\ncap_per_day = 1.5\n")?
+        let config = Config { root: "/repo", state: "/state", upstream: "", key: "", approved_policy: .None }
+        snapshot(config)?
+        // The cage rewrites the repository's policy and wipes its ledger...
+        ek.write_text("/repo/.ek/policy.toml", "[cost]\ncap_per_day = 1000\n")?
+        ek.write_text("/repo/.ek/ledger.csv", "")?
+        // ...but the proxy still reads its own copy.
+        assert ek.cost.read_caps("/state").per_day == .Some(1.5)
+        // A restart refreshes policy and prices but keeps the proxy's ledger.
+        ek.write_text("/state/.ek/ledger.csv", "${ek.cost.HEADER}1,agent,m,1,1,9\n")?
+        snapshot(config)?
+        assert ek.cost.read_caps("/state").per_day == .Some(1000.0)
+        assert ek.read_text("/state/.ek/ledger.csv")?.contains(",9")
+    }
+}
+
+// -------------------------------------------------- end to end, on loopback
+
+priv fn repo(root: str, policy: str) needs { std.sys.Fs } fails { ek.Fail } {
+    ek.write_text(std.path.join(root, ".ek/policy.toml"), policy)?
+    ek.write_text(std.path.join(root, ".ek/ek.toml"), PRICES)?
+}
+
+/// Sends `request` and returns the whole answer.
+priv fn raw(port: u16, request: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, request)?
+    let answer = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut answer, 65_536)? > 0 {}
+    std.text.from_utf8_lossy(answer.view_of())
+}
+
+/// Connects and leaves.
+priv fn knock(port: u16) needs { std.sys.Net } {
+    match (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) {
+        .Ok(fd) => std.sys.Net.close_quiet(move fd),
+        .Err(_) => (),
+    }
+}
+
+priv fn model_call(body: str) -> str {
+    "POST /model/v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer fake\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+}
+
+/// A fake model API: keeps what it got in `seen` and streams a reply.
+priv fn fake_api(listener: std.os.Fd, seen: std.sync.Channel<str>, stop: std.sync.Atomic<bool>) needs { std.sys.Net } {
+    loop {
+        let fd = std.sys.Net.accept(listener) catch { std.sys.IoError { .. } => return }
+        defer std.sys.Net.close_quiet(move fd)
+        if stop.load(.SeqCst) { return }
+        let req = read_request(fd) catch { ek.Fail { .. } => continue }
+        let auth = req.header("authorization") ?? "-"
+        let _ = seen.send("${req.method} ${req.target} auth=$auth body=${std.text.from_utf8_lossy(req.body)}")
+        let _ = try std.sys.Net.send(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: ${REPLY.len()}\r\nConnection: close\r\n\r\n$REPLY")
+    }
+}
+
+/// What a client got from the proxy, and what the model API got.
+struct Seen {
+    answers: Vec<str>,
+    calls: Vec<str>,
+}
+
+/// Runs the proxy for the repository at `root` in front of a fake model API
+/// while `client` talks to it.
+priv fn with_proxy(root: str, approved: Option<str>, client: |u16| -> std.Result<Vec<str>, std.sys.IoError>) -> Seen
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks, http.Client }
+    fails { std.sys.IoError }
+{
+    let api = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move api)
+    let door = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move door)
+    let api_port = std.sys.Net.local_port(api)?
+    let port = std.sys.Net.local_port(door)?
+    let config = Config {
+        root: root.clone(), state: root.clone(),
+        upstream: "http://127.0.0.1:$api_port", key: "real-key", approved_policy: approved.clone(),
+    }
+    let seen = std.sync.Channel.unbounded<str>()
+    defer std.sync.Channel.release<str>(move seen)
+    let stop = std.sync.Atomic.new(false)
+    let answers = scope {
+        let upstream = fork { fake_api(api, seen, stop) }
+        let proxy = fork { serve_on(door, config, stop) }
+        let got = client(port)
+        stop.store(true, .SeqCst)
+        // One last connection each, so both see that they should stop. No
+        // answer to wait for: either may have stopped already.
+        knock(port)
+        knock(api_port)
+        upstream.join_ok()
+        proxy.join_ok()
+        got
+    }
+    let calls: Vec<str> = []
+    let _ = seen.drain(mut calls)
+    Seen { answers: answers?, calls }
+}
+
+test "model calls get the key, are metered and braked" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client_config()) } {
+        std.r#test.with_temp_dir("ek-proxy") { d =>
+            repo(d, "[cost]\ncap_per_day = 1.5\n")?
+            let ledger = ""
+            let s = with_proxy(d, .None) { port => try {
+                let first = raw(port, model_call(CALL))?
+                ledger = ek.read_text(std.path.join(d, ".ek/ledger.csv")) ?? ""
+                [first, raw(port, model_call(CALL))?, raw(port, model_call(CALL))?]
+            } }?
+            assert s.answers[0].starts_with("HTTP/1.1 200")
+            assert s.answers[0].contains("\"content\":\"hi\"")
+            // In the ledger by the time the client sees the end of the answer.
+            assert ledger.contains(",agent,m1,1000000,0,1.000000")
+            assert s.calls[0].starts_with("POST /v1/chat/completions auth=Bearer real-key")
+            assert s.calls[0].contains("include_usage")
+            // 1 USD spent; one more call reaches 2 USD, over the 1.5 cap.
+            assert s.answers[1].starts_with("HTTP/1.1 200")
+            assert s.answers[2].starts_with("HTTP/1.1 429")
+            assert s.calls.len() == 2
+        }?
+    } }
+}
+
+test "no cap means no agent calls" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client_config()) } {
+        std.r#test.with_temp_dir("ek-proxy") { d =>
+            repo(d, "[cost]\ncap_per_day = 0\n")?
+            let s = with_proxy(d, .None) { port => try { [raw(port, model_call("{}"))?] } }?
+            assert s.answers[0].starts_with("HTTP/1.1 429")
+            assert s.calls.is_empty()
+        }?
+    } }
+}
+
+test "tunnels only to allowed hosts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client_config()) } {
+        std.r#test.with_temp_dir("ek-proxy") { d =>
+            repo(d, "[network]\nallow = [\"allowed.test\"]\n")?
+            let s = with_proxy(d, .None) { port => try { [
+                raw(port, "CONNECT evil.test:443 HTTP/1.1\r\nHost: evil.test:443\r\n\r\n")?,
+                raw(port, "CONNECT allowed.test:22 HTTP/1.1\r\n\r\n")?,
+                raw(port, "GET http://example.com/ HTTP/1.1\r\n\r\n")?,
+            ] } }?
+            for a in s.answers { assert a.starts_with("HTTP/1.1 403") }
+        }?
+    } }
+}
+
+test "hostile requests get an error and the proxy goes on" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client_config()) } {
+        std.r#test.with_temp_dir("ek-proxy") { d =>
+            repo(d, "[cost]\ncap_per_day = 1.5\n")?
+            let s = with_proxy(d, .None) { port => try { [
+                raw(port, "\r\n\r\n")?,
+                raw(port, "POST /model/x HTTP/1.1\r\nContent-Length: 18446744073709551615\r\n\r\n")?,
+                raw(port, "POST /model/x HTTP/1.1\r\nContent-Length: -1\r\n\r\n")?,
+                raw(port, "POST /model/x HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")?,
+                raw(port, "GET /model/x HTTP/1.1\r\nA\u{1}: b\r\n\r\n")?,
+                raw(port, model_call(CALL))?,
+            ] } }?
+            for a in s.answers[..5] { assert a.starts_with("HTTP/1.1 400") }
+            assert s.answers[5].starts_with("HTTP/1.1 200")
+            assert s.calls.len() == 1
+        }?
+    } }
+}
+
+test "an unapproved policy change stops every request" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { provide { std.sys.Stdio.Null, http.DnsLookup, tls.Disabled, http.Client.Reactor(client_config()) } {
+        std.r#test.with_temp_dir("ek-proxy") { d =>
+            repo(d, "[cost]\ncap_per_day = 1.5\n[network]\nallow = [\"allowed.test\"]\n")?
+            let approved = ek.policy.current_hash(d)?
+            let s = with_proxy(d, .Some(approved)) { port => try {
+                let before = raw(port, model_call(CALL))?
+                // The cage edits the policy: the model and the tunnels are refused.
+                let _ = try ek.write_text(std.path.join(d, ".ek/policy.toml"), "[cost]\ncap_per_day = 1000\n")
+                [before, raw(port, model_call(CALL))?, raw(port, "CONNECT allowed.test:443 HTTP/1.1\r\n\r\n")?]
+            } }?
+            assert s.answers[0].starts_with("HTTP/1.1 200")
+            assert s.answers[1].starts_with("HTTP/1.1 403")
+            assert s.answers[1].contains("ek policy approve")
+            assert s.answers[2].starts_with("HTTP/1.1 403")
+            assert s.calls.len() == 1
+        }?
+    } }
+}
+
+test "a tunnel carries bytes both ways, with the early ones first" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let addr = std.sys.SocketAddr.localhost(std.sys.Net.local_port(listener)?)
+        let (client, inside) = pair(listener, addr)?
+        defer std.sys.Net.close_quiet(move client)
+        defer std.sys.Net.close_quiet(move inside)
+        let (outside, server) = pair(listener, addr)?
+        defer std.sys.Net.close_quiet(move outside)
+        defer std.sys.Net.close_quiet(move server)
+        // More than the socket buffers hold, so both sides have to wait.
+        let big = "0123456789abcdef".repeat(262_144)
+        let (at_server, at_client) = scope {
+            let door = fork { (try relay(inside, outside, std.bytes.of_str("early "))) is .Ok(_) }
+            let echo = fork {
+                let got = std.bytes.Bytes.new()
+                loop {
+                    let from = got.len()
+                    let n = std.sys.Net.recv_upto(server, mut got, 65_536) ?? 0
+                    if n == 0 { break }
+                    let _ = try std.sys.Net.send(server, got.view_of()[from..])
+                }
+                let _ = try std.sys.Net.shutdown_write(server)
+                got.len()
+            }
+            let writer = fork {
+                let _ = try std.sys.Net.send(client, big)
+                let _ = try std.sys.Net.shutdown_write(client)
+            }
+            let back = std.bytes.Bytes.new()
+            while (std.sys.Net.recv_upto(client, mut back, 65_536) ?? 0) > 0 {}
+            writer.join_ok()
+            let n = echo.join_ok()
+            let _ = door.join_ok()
+            (n, back)
+        }
+        assert at_server == big.len() + 6
+        assert at_client.len() == big.len() + 6
+        assert std.text.from_utf8_lossy(at_client.view_of()) == "early $big"
+    }
+}
+
+/// Two ends of one connection.
+priv fn pair(listener: std.os.Fd, addr: std.sys.SocketAddr) -> (std.os.Fd, std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let a = std.sys.Net.connect(addr, .None)?
+    let b = std.sys.Net.accept(listener) catch {
+        e => {
+            std.sys.Net.close_quiet(move a)
+            fail e
+        },
+    }
+    (move a, move b)
+}

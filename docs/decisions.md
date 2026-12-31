@@ -2,6 +2,34 @@
 
 Newest first. Each entry: date, decision, why.
 
+- **2026-12-30 · Motor in Blood, no longer in Rust (0.0.7).** Decided by the
+  human: ek is an experimental project, so it can live with an experimental
+  language. [Blood](https://github.com/anomalyco/blood) is pre-alpha. What that
+  brings:
+  - **The API key travels through unaudited code.** Blood's `http` and `tls`
+    packages and its cryptography are pre-alpha and nobody has audited them
+    (the layer is called `tls.Unaudited`). `tests/tls/check.sh` checks that it
+    refuses unknown authorities, other hosts' certificates and TLS 1.2; that is
+    not an audit. Use a key with a low spending limit at the provider.
+    `tls.openssl` would avoid this, but only on Linux.
+  - A bug that traps (index out of bounds, overflow) ends the whole program,
+    the proxy included. The cage then has no way out, so it fails closed.
+  - ek no longer reads `HTTPS_PROXY` for its own calls, nor `SSL_CERT_FILE`:
+    it uses the system's certificates.
+  - Windows support in Blood is experimental.
+- **2026-12-30 · One pinned Blood version.** `toolchain` in `package.blood`,
+  which CI, the release and the `Dockerfile` read. Upgraded once per ek
+  version, at the start, in its own commit; earlier only if a Blood fix
+  unblocks something or the version takes more than a month. Approved by the
+  human.
+- **2026-12-30 · Dependencies: Blood's `http` and `tls`.** They replace ureq.
+  JSON and SHA-256 come from Blood's standard library, so serde_json and ek's
+  own SHA-256 are gone. The FIPS vectors stay as a test.
+- **2026-12-30 · The end of `cargo install ek`.** crates.io only takes Rust
+  crates; the versions there stay, and 0.0.6 is the last. ek comes as a binary
+  in the GitHub release. The sidecar image is built from that binary, checked
+  against the release's `SHA256SUMS.txt`, which also makes it quicker to build.
+
 - **2026-12-18 · Work loop design (0.0.6).** Backlog items and loops are
   Markdown files with front matter, like questions. The order is a `rank`
   number, so the motor imposes no prioritization method. A loop's runtime is

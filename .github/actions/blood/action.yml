@@ -1,0 +1,27 @@
+name: Install Blood
+description: Installs the Blood version pinned by `toolchain` in package.blood. The installers check the download's SHA-256.
+runs:
+  using: composite
+  steps:
+    - id: pin
+      shell: bash
+      run: |
+        version=$(sed -n 's/^ *toolchain: "\(.*\)"/\1/p' package.blood)
+        test -n "$version"
+        echo "version=$version" >> "$GITHUB_OUTPUT"
+        echo "url=https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install" >> "$GITHUB_OUTPUT"
+    - if: runner.os != 'Windows'
+      shell: bash
+      run: |
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" "${{ steps.pin.outputs.url }}/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "${{ steps.pin.outputs.version }}"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+    - if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $script = Join-Path $env:RUNNER_TEMP "install-blood.ps1"
+        Invoke-WebRequest "${{ steps.pin.outputs.url }}/install.ps1" -OutFile $script
+        & $script -Version "${{ steps.pin.outputs.version }}" -InstallRoot "$env:RUNNER_TEMP\blood" -NoPathUpdate
+        "$env:RUNNER_TEMP\blood\bin" | Out-File $env:GITHUB_PATH -Append
+    - shell: bash
+      run: blood --version

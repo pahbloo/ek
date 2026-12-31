@@ -1,0 +1,207 @@
+/// Loops: `.ek/loops/<name>.md`, one file per loop.
+///
+/// ```text
+/// ---
+/// purpose: <one measurable purpose>
+/// model: <model name passed to the runtime>
+/// command: opencode run -m {model} {prompt}
+/// ---
+///
+/// <instructions for the agent: crutches, adjustable per model>
+/// ```
+///
+/// `command` is the agent runtime's command line, run in the cage. Changing
+/// the runtime is changing that line. Placeholders: `{model}`, `{prompt}`
+/// (the whole prompt as one argument) and `{prompt_file}` (a file in the
+/// cage that holds the prompt).
+///
+/// `ek loop work` is the first loop: it takes the top item of the backlog,
+/// runs the agent on a branch of its own, and commits the result there with
+/// the item marked done, so merging the branch closes the item.
+namespace ek.loops
+
+/// Where the prompt is written while the agent runs. Removed before commit.
+pub const PROMPT_FILE: str = ".ek/run/prompt.md"
+/// The repository is mounted here in the cage.
+const CAGE_ROOT: str = "/work"
+
+@derive(Eq)
+pub struct Loop {
+    pub name: str,
+    pub purpose: str,
+    pub model: str,
+    pub command: str,
+    pub instructions: str,
+}
+
+/// The front matter (`---` ... `---`) and the text after it.
+priv fn parts(content: str) -> (str, str) {
+    let rest = std.text.trim_start(content)
+    let inner = ek.after(rest, "---") ?? { return ("", rest.trim()) }
+    let end = inner.find("\n---") catch { NotFound { .. } => return (inner, rest.trim()) }
+    let head = inner[..end].clone()
+    let text = inner[end + 4..].trim()
+    (head, text)
+}
+
+/// Text after the front matter.
+pub fn body(content: str) -> str { parts(content).1 }
+
+pub fn load(root: str, name: str) -> Loop needs { std.sys.Fs } fails { ek.Fail } {
+    let path = std.path.join(root, ".ek/loops/$name.md")
+    let content = ek.read_text(path) catch {
+        ek.Fail { why } => fail ek.Fail { why: "$why. A loop is defined in .ek/loops/<name>.md" },
+    }
+    let (head, text) = parts(content)
+    let l = Loop {
+        name: name.clone(),
+        purpose: ek.questions.field(head, "purpose"),
+        model: ek.questions.field(head, "model"),
+        command: ek.questions.field(head, "command"),
+        instructions: text,
+    }
+    if l.command.is_empty() {
+        fail ek.Fail { why: "$path: set 'command:' to the agent runtime's command line" }
+    }
+    l
+}
+
+/// Splits a command line on spaces (double quotes group words) and fills
+/// the placeholders.
+pub fn command_line(template: str, model: str, prompt: str) -> Vec<str> fails { ek.Fail } {
+    let words: Vec<str> = []
+    let word = ""
+    let quoted = false
+    let started = false
+    for c in template.chars() {
+        if c == '"' {
+            quoted = !quoted
+            started = true
+        } else if (c == ' ' || c == '\t') && !quoted {
+            if started { words.push(word) }
+            word = ""
+            started = false
+        } else {
+            word.push_char(c)
+            started = true
+        }
+    }
+    if quoted { fail ek.Fail { why: "unbalanced quotes in command: $template" } }
+    if started { words.push(word) }
+    if template.contains("{model}") && model.is_empty() {
+        fail ek.Fail { why: "the command uses {model} but the loop sets no 'model:'" }
+    }
+    let file = "$CAGE_ROOT/$PROMPT_FILE"
+    [w.replace("{model}", model).replace("{prompt_file}", file).replace("{prompt}", prompt) for w in words]
+}
+
+/// What the agent reads: the loop's instructions, the task, and where the
+/// repository's memory is. The last part is a guardrail and stays fixed.
+pub fn prompt(l: Loop, item: ek.backlog.Item, task: str) -> str {
+    """
+    ${l.instructions.trim()}
+
+    # Your task (backlog item ${item.id})
+
+    ${task.trim()}
+
+    # Memory
+
+    Before you start, read AGENTS.md and .ek/goal.md, and the answered questions in .ek/questions/: they hold the decisions already taken. .ek/journal/feed.md says what happened recently.
+
+    # Rules from ek
+
+    - Work only on this task.
+    - Do not commit and do not switch branches: ek commits your work on its own branch when you finish, for a human to review.
+    - Do not change .ek/policy.toml: ek stops everything if it changes.
+    - If a decision is not yours, open a question with `ek ask --from agent "<question>"` and stop.
+
+    """
+}
+
+/// Runs git in `root` and returns what it printed.
+pub fn git(root: str, args: Vec<str>) -> str needs { std.sys.Process } fails { ek.Fail } {
+    let c = std.sys.command("git")
+    for a in args { std.sys.arg(mut c, a) }
+    std.sys.in_dir(mut c, root)
+    let out = std.sys.Process.run_status(c) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "git: $kind" },
+    }
+    if out.status is .Code { code } && code == 0 { return out.stdout.trim() }
+    fail ek.Fail { why: "git ${std.text.join(args, " ")}: ${out.stderr.trim()}" }
+}
+
+/// What a work loop run did.
+@derive(Eq)
+pub enum Outcome {
+    /// Nothing `todo` in the backlog.
+    Idle,
+    /// The agent finished; the change waits on `branch` for review.
+    Done { item: str, branch: str },
+    /// The agent failed; what it left is on `branch`, item back to `todo`.
+    /// `why` is its exit code, or why it could not run.
+    Failed { item: str, branch: str, why: str },
+}
+
+/// Runs the work loop once. `agent` runs the agent's command and returns its
+/// exit code: the cage in real use, a fake in tests.
+pub fn work(root: str, name: str, agent: |Vec<str>| -> std.Result<u8, ek.Fail>) -> Outcome
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ek.Fail }
+{
+    let l = load(root, name)?
+    if !git(root, ["status", "--porcelain"])?.is_empty() {
+        fail ek.Fail { why: "the working tree has uncommitted changes: commit or stash them first" }
+    }
+    // Backpressure: one change waiting for review at a time.
+    let waiting = git(root, ["branch", "--no-merged", "HEAD", "--list", "ek/*"])?.lines()
+    if waiting.get_cloned(0) is .Some(b) {
+        fail ek.Fail { why: "branch ${b.replace("*", "").replace("+", "").trim()} is waiting for review: merge it or delete it first" }
+    }
+    let item = ek.backlog.next(root)? ?? { return .Idle }
+    let content = ek.read_text(item.path)?
+    let text = prompt(l, item, body(content))
+    let line = command_line(l.command, l.model, text)?
+    let base = git(root, ["rev-parse", "--abbrev-ref", "HEAD"])?
+    let branch = item.branch()
+    let _ = git(root, ["checkout", "-q", "-b", branch.clone()])?
+
+    ek.write_text(std.path.join(root, PROMPT_FILE), text)?
+    ek.backlog.set_status(item, "doing")?
+    let started = ek.now()
+    // Empty when the agent finished well.
+    let trouble = match agent(line) {
+        .Ok(0) => "",
+        .Ok(code) => "exit $code",
+        .Err(e) => {
+            std.sys.Stdio.eprintln("error: ${e.why}")
+            "ek could not run it"
+        },
+    }
+    let ok = trouble.is_empty()
+    let _ = try std.sys.Fs.remove_tree(std.path.join(root, ".ek/run"))
+
+    ek.backlog.set_status(item, if ok { "done" } else { "todo" })?
+    let label = "${item.title} (backlog ${item.id})"
+    let what = if ok { label } else { "FAILED ($trouble): $label" }
+    let (spent, unknown) = ek.cost.since(root, started)
+    let more = if unknown > 0 { " + $unknown call(s) of unknown cost" } else { "" }
+    let model = if l.model.is_empty() { "" } else { ", ${l.model}" }
+    let feed = std.path.join(root, ".ek/journal/feed.md")
+    let journal = ek.read_text(feed) ?? ""
+    let gap = if journal.is_empty() || journal.ends_with("\n") { "" } else { "\n" }
+    ek.append_text(feed, "$gap${ek.cost.date(ek.now())} | loop ${l.name}$model | $what | ${std.text.fmt_f64_fixed(spent, 4)} USD$more\n")?
+
+    let _ = git(root, ["add", "-A"])?
+    let message = if ok {
+        "${item.title}\n\nek loop ${l.name}: backlog item ${item.id}."
+    } else {
+        "WIP (failed): ${item.title}\n\nek loop ${l.name}: backlog item ${item.id}, agent: $trouble."
+    }
+    let _ = git(root, ["commit", "-q", "-m", message])?
+    let _ = git(root, ["checkout", "-q", base])?
+    if ok {
+        .Done { item: item.id.clone(), branch }
+    } else {
+        .Failed { item: item.id.clone(), branch, why: trouble }
+    }
+}

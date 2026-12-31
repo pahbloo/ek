@@ -1,0 +1,37 @@
+/// Helpers for tests only.
+namespace ek.testing
+
+/// A repository root in the in-memory file system.
+pub const ROOT: str = "/repo"
+
+/// The failure's words, or `""` when there was none.
+pub fn why<T>(r: std.Result<T, ek.Fail>) -> str {
+    match r {
+        .Ok(_) => "",
+        .Err(e) => e.why.clone(),
+    }
+}
+
+pub fn failed<T>(r: std.Result<T, ek.Fail>) -> bool { r is .Err(_) }
+
+pub fn write(file: str, text: str) needs { std.sys.Fs } fails { ek.Fail } {
+    ek.write_text(std.path.join(ROOT, file), text)?
+}
+
+pub fn read(file: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    ek.read_text(std.path.join(ROOT, file))?
+}
+
+/// Every file under `dir`, as full paths.
+pub fn files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list(dir)? {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            for inner in files(path)? { out.push(inner.clone()) }
+        } else {
+            out.push(path)
+        }
+    }
+    out
+}

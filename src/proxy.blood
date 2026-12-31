@@ -1,0 +1,603 @@
+/// The cage's only door to the outside, run by `ek proxy` in the sidecar.
+///
+/// One port, two jobs:
+///
+/// - **Model proxy.** Requests under `/model/` go to the real model API
+///   (`EK_API_BASE`) with the real key (`EK_API_KEY`) added here. The cage
+///   never sees the key. Before each call the cost brake runs; after it, the
+///   tokens go to `.ek/ledger.csv`, also for streamed responses.
+/// - **Allowlist tunnel.** `CONNECT host:port` (what `HTTPS_PROXY` clients
+///   send) opens a tunnel only to hosts in `[network] allow` of
+///   `.ek/policy.toml`. Everything else is refused.
+///
+/// The cage can write to the repository, so the proxy does not trust the
+/// repository's policy or ledger while it runs. At start it copies them into
+/// its own state directory, which the cage cannot see, and decides from that
+/// copy. Calls are also appended to the repository ledger, for people to read.
+///
+/// A trap (a bounds or overflow error) ends the whole proxy, so everything
+/// read from the network is checked before it is used as a size or an index.
+namespace ek.proxy
+
+/// Purpose recorded in the ledger for calls made from the cage.
+pub const PURPOSE: str = "agent"
+
+/// Path prefix of the model proxy.
+pub const MODEL_PREFIX: str = "/model"
+
+const MAX_BODY: u64 = 33_554_432
+/// The longest request line plus headers.
+const MAX_HEAD: u64 = 262_144
+/// Streamed answers have no size limit of their own; the client needs a number.
+const NO_LIMIT: u64 = 1_099_511_627_776
+const CHUNK: u64 = 16_384
+/// Connections served at once. Each one holds a thread; the rest wait.
+const WORKERS: u64 = 200
+const TIMEOUT_MS: u64 = 600_000
+
+pub struct Config {
+    /// Repository root, mounted in the sidecar.
+    pub root: str,
+    /// The proxy's own copy of policy, prices and ledger, out of the cage's reach.
+    pub state: str,
+    /// Real model API base, e.g. `https://api.deepseek.com`.
+    pub upstream: str,
+    /// Real API key. Lives only in the sidecar.
+    pub key: str,
+    /// Hash of the approved policy. When the repository's policy stops
+    /// matching it, the proxy refuses every request.
+    pub approved_policy: Option<str>,
+}
+
+pub fn Config.from_env() -> Config needs { std.sys.Env } fails { ek.Fail } {
+    let root = ek.env("EK_REPO") ?? "."
+    Config {
+        key: ek.env("EK_API_KEY") ?? fail ek.Fail { why: "EK_API_KEY is not set" },
+        upstream: ek.cage.api_base(),
+        state: ek.env("EK_STATE") ?? root.clone(),
+        root,
+        approved_policy: ek.env("EK_POLICY_HASH"),
+    }
+}
+
+/// The HTTP client's settings for the model API. Plain `http` and private
+/// addresses are allowed, because the person may run a model locally.
+pub fn client_config() -> http.ClientReactorConfig {
+    http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+}
+
+/// Copies the policy and prices (always) and the ledger (only the first
+/// time) from the repository into the proxy's state directory.
+pub fn snapshot(config: Config) needs { std.sys.Fs } fails { ek.Fail } {
+    if config.state == config.root { return }
+    for file in ["policy.toml", "ek.toml", "ledger.csv"] {
+        let from = std.path.join(config.root, ".ek/$file")
+        let to = std.path.join(config.state, ".ek/$file")
+        let ledger = file == "ledger.csv"
+        if ledger && ek.exists(to) { continue }
+        if ek.exists(from) {
+            ek.write_text(to, ek.read_text(from)?)?
+        } else if !ledger {
+            let _ = try std.sys.Fs.remove(to)
+        }
+    }
+}
+
+/// Serves forever on every address of the machine at `port`.
+pub fn serve(port: u16, config: Config)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { ek.Fail }
+{
+    snapshot(config)?
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.unspecified(port), std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "bind 0.0.0.0:$port: $kind" },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Stdio.eprintln("ek proxy listening on 0.0.0.0:$port, model API ${config.upstream}")
+    serve_on(listener, config, std.sync.Atomic.new(false))
+}
+
+/// Serves until `stop` is set and one more client connects.
+pub fn serve_on(listener: std.os.Fd, config: Config, stop: std.sync.Atomic<bool>)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+{
+    let waiting = std.sync.Channel.new<std.os.Fd>(0)
+    defer std.sync.Channel.close_drain(move waiting) { move fd => std.sys.Net.close_quiet(move fd) }
+    let limit = std.tasks.Tasks.carrier_limit()
+    let workers = std.num.max(1, std.num.min(WORKERS, limit.saturating_sub(16)))
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..workers {
+            tasks.push_linear(fork {
+                loop {
+                    let fd = waiting.recv() catch { std.sync.ChannelClosed {} => break }
+                    serve_one(fd, config)
+                    std.sys.Net.close_quiet(move fd)
+                }
+            })
+        }
+        while !stop.load(.SeqCst) {
+            match (try std.sys.Net.accept(listener)) {
+                .Ok(fd) => {
+                    match waiting.send(move fd) {
+                        .Ok(_) => (),
+                        .Err(.Full { item: back }) => std.sys.Net.close_quiet(move back),
+                        .Err(.Closed { item: back }) => std.sys.Net.close_quiet(move back),
+                    }
+                },
+                // Out of descriptors or a client that left early: try again.
+                .Err(_) => std.sys.Clock.sleep(std.time.millis(10)),
+            }
+        }
+        std.sync.Channel.close(waiting)
+        tasks.drain_with { move t => t.join_ok() }
+    }
+}
+
+priv fn serve_one(fd: std.os.Fd, config: Config)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio }
+{
+    handle(fd, config) catch {
+        ek.Fail { why } => std.sys.Stdio.eprintln("ek proxy: $why"),
+    }
+}
+
+// ------------------------------------------------------------------ requests
+
+pub struct Header {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct Request {
+    pub method: str,
+    pub target: str,
+    pub headers: Vec<Header>,
+    pub body: Vec<u8>,
+    /// Bytes the client already sent after the request, e.g. after `CONNECT`.
+    pub rest: Vec<u8>,
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<str> {
+    for h in r.headers {
+        if h.name.eq_ignore_ascii_case(name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+/// Reads more bytes; `0` when the client closed.
+priv fn fill(fd: std.os.Fd, mut rx: std.bytes.Bytes, most: u64) -> u64 needs { std.sys.Net } fails { ek.Fail } {
+    std.sys.Net.recv_upto(fd, mut rx, most) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "reading the request: $kind" },
+    }
+}
+
+pub fn read_request(fd: std.os.Fd) -> Request needs { std.sys.Net } fails { ek.Fail } {
+    let rx = std.bytes.Bytes.new()
+    let end: u64 = 0
+    loop {
+        end = std.bytes.find(rx.view_of(), 0, rx.len(), b"\r\n\r\n")
+        if end < rx.len() { break }
+        if rx.len() > MAX_HEAD { fail ek.Fail { why: "request headers too large" } }
+        if fill(fd, mut rx, CHUNK)? == 0 { fail ek.Fail { why: "bad request: the client closed before its headers ended" } }
+    }
+    let lines = std.text.from_utf8_lossy(rx.view_of()[..end]).split("\r\n")
+    let words = std.text.split_whitespace(lines[0])
+    if words.len() < 2 { fail ek.Fail { why: "bad request line: ${lines[0]}" } }
+    let req = Request { method: words[0].clone(), target: words[1].clone(), headers: [], body: [], rest: [] }
+    for line in lines[1..] {
+        let colon = line.find(":") catch { NotFound { .. } => continue }
+        req.headers.push(Header { name: line[..colon].trim(), value: line[colon + 1..].trim() })
+    }
+    if std.text.ascii_lower_str(req.header("transfer-encoding") ?? "").contains("chunked") {
+        fail ek.Fail { why: "chunked request bodies are not supported" }
+    }
+    let size = std.num.parse_u64(req.header("content-length") ?? "0") catch {
+        _ => fail ek.Fail { why: "bad Content-Length" },
+    }
+    if size > MAX_BODY { fail ek.Fail { why: "request body too large" } }
+    let from = end + 4
+    while rx.len() < from + size {
+        if fill(fd, mut rx, std.num.max(CHUNK, from + size - rx.len()))? == 0 {
+            fail ek.Fail { why: "the client closed before its body ended" }
+        }
+    }
+    req.body = rx.view_of()[from..from + size].to_vec()
+    req.rest = rx.view_of()[from + size..].to_vec()
+    req
+}
+
+priv fn send(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { ek.Fail } {
+    std.sys.Net.send(fd, bytes) catch {
+        std.sys.IoError { kind, .. } => fail ek.Fail { why: "answering: $kind" },
+    }
+}
+
+@derive(std.Json)
+struct Problem { r#type: str, message: str }
+
+@derive(std.Json)
+struct Refusal { error: Problem }
+
+/// Answers with an error, then fails with the same words for the log.
+priv fn refuse(fd: std.os.Fd, status: str, why: str) needs { std.sys.Net } fails { ek.Fail } {
+    let body = std.json.encode(Refusal { error: Problem { r#type: "ek_proxy", message: why.clone() } })
+    send(fd, "HTTP/1.1 $status\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body")?
+    let _ = try std.sys.Net.shutdown_write(fd)
+    fail ek.Fail { why: why.clone() }
+}
+
+priv fn handle(fd: std.os.Fd, config: Config)
+    needs { http.Client, std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ek.Fail }
+{
+    let req = read_request(fd) catch {
+        ek.Fail { why } => {
+            refuse(fd, "400 Bad Request", why)?
+            return
+        },
+    }
+    if config.approved_policy is .Some(approved) && (ek.policy.current_hash(config.root) ?? "") != approved {
+        refuse(fd, "403 Forbidden", ".ek/policy.toml changed without approval: ek proxy refuses every request until a human runs 'ek policy approve'")?
+    }
+    if req.method.eq_ignore_ascii_case("CONNECT") {
+        tunnel(fd, req, config)?
+    } else if req.target.starts_with("$MODEL_PREFIX/") {
+        model(fd, req, config)?
+    } else {
+        refuse(fd, "403 Forbidden", "ek proxy only serves $MODEL_PREFIX/... and CONNECT to allowed hosts; refused ${req.method} ${req.target}")?
+    }
+}
+
+// ---------------------------------------------------------------- allowlist
+
+/// Hosts from `[network] allow` in `.ek/policy.toml`.
+pub fn allowed_hosts(root: str) -> Vec<str> needs { std.sys.Fs } {
+    ek.cost.list(ek.read_text(std.path.join(root, ek.policy.POLICY)) ?? "", "network", "allow")
+}
+
+/// `example.com` allows exactly that host; `*.example.com` allows its subdomains.
+pub fn host_allowed(host: str, allow: Vec<str>) -> bool {
+    let name = std.text.ascii_lower_str(host)
+    if name.ends_with(".") { name = name[..name.len() - 1].clone() }
+    for entry in allow {
+        let a = std.text.ascii_lower_str(entry)
+        if ek.after(a, "*") is .Some(domain) && domain.starts_with(".") {
+            if name.ends_with(domain) { return true }
+        } else if name == a {
+            return true
+        }
+    }
+    false
+}
+
+/// `host:port`, with `443` when the port is missing.
+priv fn split_target(target: str) -> (str, str) {
+    let colon = std.text.rfind(target, ":") catch { NotFound { .. } => return (target.clone(), "443") }
+    let bracketed = target[..colon].clone()
+    let host = bracketed.replace("[", "").replace("]", "").clone()
+    let port = target[colon + 1..].clone()
+    (host, port)
+}
+
+/// Connects to the first address of `host` that answers.
+priv fn dial(host: str) -> std.os.Fd needs { std.sys.Net, std.sys.Dns } fails { ek.Fail } {
+    let addresses = std.sys.Dns.resolve(host) catch {
+        _ => fail ek.Fail { why: "connect $host: the name does not resolve" },
+    }
+    let last = "no address"
+    for ip in addresses {
+        let addr = std.sys.SocketAddr.parse_ip(ip, 443) catch { std.Malformed { .. } => continue }
+        match (try std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 30, nsec: 0 }))) {
+            .Ok(fd) => return move fd,
+            .Err(e) => { last = "${e.kind}" },
+        }
+    }
+    fail ek.Fail { why: "connect $host: $last" }
+}
+
+priv fn tunnel(fd: std.os.Fd, req: Request, config: Config)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Dns, std.sys.Fs } fails { ek.Fail }
+{
+    let (host, port) = split_target(req.target)
+    if port != "443" || !host_allowed(host, allowed_hosts(config.state)) {
+        refuse(fd, "403 Forbidden", "$host:$port is not allowed by [network] allow in .ek/policy.toml (only port 443)")?
+    }
+    let upstream = match (try dial(host)) {
+        .Ok(up) => move up,
+        .Err(e) => {
+            refuse(fd, "502 Bad Gateway", e.why)?
+            return
+        },
+    }
+    defer std.sys.Net.close_quiet(move upstream)
+    send(fd, "HTTP/1.1 200 Connection Established\r\n\r\n")?
+    // An error here is how tunnels usually end: one side just leaves.
+    let _ = try relay(fd, upstream, req.rest)
+}
+
+/// One direction of a tunnel: what was read from one side and not yet
+/// written to the other.
+struct Lane {
+    buf: std.bytes.Bytes = std.bytes.Bytes.new(),
+    sent: u64 = 0,
+    /// The side it reads from has closed.
+    ended: bool = false,
+    /// The end was passed on to the other side.
+    closed: bool = false,
+}
+
+priv fn Lane.pending(l: Lane) -> bool { l.sent < l.buf.len() }
+
+/// Reads once. The buffer is empty here, so it never grows past one chunk.
+priv fn Lane.pull(mut l: Lane, from: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    let n = std.sys.Net.recv_upto(from, mut l.buf, 65_536) catch {
+        e => {
+            if e.kind is .WouldBlock || e.is_interrupted() { return }
+            fail e
+        },
+    }
+    if n == 0 { l.ended = true }
+}
+
+/// Writes what it can, and passes the end on after the last byte.
+priv fn Lane.push(mut l: Lane, to: std.os.Fd) needs { std.sys.Net } fails { std.sys.IoError } {
+    while l.pending() {
+        let n = std.sys.Net.send_from(to, l.buf, l.sent) catch {
+            e => {
+                if e.is_interrupted() { continue }
+                if e.kind is .WouldBlock { return }
+                fail e
+            },
+        }
+        l.sent += n
+    }
+    l.buf.clear()
+    l.sent = 0
+    if l.ended && !l.closed {
+        l.closed = true
+        std.sys.Net.shutdown_write(to)?
+    }
+}
+
+/// What to watch on the side that lane `reads` reads from and `writes` writes to.
+priv fn wanted(reads: Lane, writes: Lane) -> std.sys.Interest {
+    let want = std.sys.Interest.empty()
+    if !reads.ended && !reads.pending() { want = want.with(.Readable) }
+    if writes.pending() { want = want.with(.Writable) }
+    want
+}
+
+/// Registers `fd` for `want`, or takes it out when there is nothing to watch.
+priv fn watch(mut p: std.sys.Poller, fd: std.os.Fd, id: u64, had: std.sys.Interest, want: std.sys.Interest)
+    needs { std.sys.Poll } fails { std.sys.IoError }
+{
+    if had == want { return }
+    let token = std.sys.Token { raw: id }
+    if want.is_empty() {
+        std.sys.Poll.deregister_fd(mut p, fd.borrow())?
+    } else if had.is_empty() {
+        std.sys.Poll.register_fd(mut p, fd.borrow(), token, want)?
+    } else {
+        std.sys.Poll.modify_fd(mut p, fd.borrow(), token, want)?
+    }
+}
+
+/// Copies bytes both ways until both sides have closed. `first` goes to
+/// `server` before anything else.
+priv fn relay(client: std.os.Fd, server: std.os.Fd, first: Vec<u8>)
+    needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }
+{
+    std.sys.Net.set_nonblocking(client, true)?
+    std.sys.Net.set_nonblocking(server, true)?
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let up = Lane {}
+    let down = Lane {}
+    up.buf.push_bytes(first)
+    let on_client = std.sys.Interest.empty()
+    let on_server = std.sys.Interest.empty()
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        up.push(server)?
+        down.push(client)?
+        if up.closed && down.closed { return }
+        let for_client = wanted(up, down)
+        let for_server = wanted(down, up)
+        watch(mut poller, client, 0, on_client, for_client)?
+        watch(mut poller, server, 1, on_server, for_server)?
+        on_client = for_client
+        on_server = for_server
+        let _ = std.sys.Poll.wait(mut poller, mut events, .None)?
+        for e in events {
+            if e.token.raw == 0 && for_client.contains(.Readable) && e.readable { up.pull(client)? }
+            if e.token.raw == 1 && for_server.contains(.Readable) && e.readable { down.pull(server)? }
+            // The other side is gone and will not take what is left.
+            if e.error { return }
+        }
+    }
+}
+
+// -------------------------------------------------------------------- model
+
+/// For streamed OpenAI-style chat completions, asks the API to report usage
+/// in the last chunk, so the ledger can count streamed calls too.
+pub fn ensure_stream_usage(path: str, body: Vec<u8>) -> Vec<u8> {
+    if !path.ends_with("/chat/completions") { return body.clone() }
+    let v = std.json.Value.parse_bytes(body) catch { std.json.Bad { .. } => return body.clone() }
+    let stream: Option<bool> = if v.get_view("stream") is .Some(s) { s.as_bool() } else { .None }
+    if !(stream ?? false) { return body.clone() }
+    let options = ek.json.with(v.get("stream_options") ?? std.json.Value.Null, "include_usage", std.json.Value.Bool { value: true })
+    std.bytes.of_str(ek.json.with(v, "stream_options", options).encode())
+}
+
+/// Takes token counts from one response object or stream event, in the
+/// OpenAI (`prompt_tokens`) or Anthropic (`input_tokens`) shape.
+pub fn absorb(mut usage: ek.cost.Usage, v: std.json.Value) {
+    absorb_one(mut usage, ek.json.at(v, ["usage"]) ?? std.json.Value.Null)
+    absorb_one(mut usage, ek.json.at(v, ["message", "usage"]) ?? std.json.Value.Null)
+}
+
+priv fn absorb_one(mut usage: ek.cost.Usage, u: std.json.Value) {
+    if !u.is_object() { return }
+    let parts = ek.json.count(u, "input_tokens")
+        .saturating_add(ek.json.count(u, "cache_read_input_tokens"))
+        .saturating_add(ek.json.count(u, "cache_creation_input_tokens"))
+    let input = std.num.max(ek.json.count(u, "prompt_tokens"), parts)
+    let output = std.num.max(ek.json.count(u, "completion_tokens"), ek.json.count(u, "output_tokens"))
+    usage.input_tokens = std.num.max(usage.input_tokens, input)
+    usage.output_tokens = std.num.max(usage.output_tokens, output)
+    if ek.json.decimal(u, "cost") is .Some(c) { usage.reported_cost = .Some(c) }
+}
+
+/// Collects usage while a response body streams through.
+pub struct Meter {
+    pub usage: ek.cost.Usage = ek.cost.Usage {},
+    line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    whole: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+pub fn Meter.feed(mut m: Meter, chunk: [u8]) {
+    if m.whole.len() < MAX_BODY { m.whole.push_bytes(chunk) }
+    let from: u64 = 0
+    while from < chunk.len() {
+        let end = std.bytes.find(chunk, from, chunk.len(), b"\n")
+        m.line.push_bytes(chunk[from..end])
+        if end == chunk.len() { return }
+        m.event()
+        from = end + 1
+    }
+}
+
+/// Reads the finished line, when it is a stream event with JSON.
+priv fn Meter.event(mut m: Meter) {
+    let line = std.text.from_utf8_lossy(m.line.view_of()).trim()
+    m.line.clear()
+    if ek.after(line, "data:") is .Some(data) {
+        let v = std.json.Value.parse(data.trim()) catch { std.json.Bad { .. } => return }
+        absorb(mut m.usage, v)
+    }
+}
+
+/// For a plain (not streamed) JSON response.
+pub fn Meter.finish(mut m: Meter) {
+    let v = std.json.Value.parse_bytes(m.whole.view_of()) catch { std.json.Bad { .. } => return }
+    absorb(mut m.usage, v)
+}
+
+const DROP_REQUEST: [str; 14] = [
+    "host", "connection", "content-length", "transfer-encoding", "authorization", "x-api-key",
+    "accept-encoding", "proxy-authorization", "proxy-connection", "keep-alive", "upgrade",
+    // About the connection to this proxy, not about the call.
+    "expect", "te", "trailer",
+]
+
+const DROP_RESPONSE: [str; 5] = [
+    "connection", "content-length", "transfer-encoding", "keep-alive", "content-encoding",
+]
+
+priv fn dropped(names: [str], name: str) -> bool {
+    for n in names {
+        if n.eq_ignore_ascii_case(name) { return true }
+    }
+    false
+}
+
+priv fn method_of(name: str) -> Option<http.Method> {
+    match name {
+        "GET" => .Some(.Get),
+        "HEAD" => .Some(.Head),
+        "POST" => .Some(.Post),
+        "PUT" => .Some(.Put),
+        "DELETE" => .Some(.Delete),
+        "PATCH" => .Some(.Patch),
+        "OPTIONS" => .Some(.Options),
+        _ => .None,
+    }
+}
+
+/// The call to the real API: the cage's request with the real key.
+priv fn upstream_call(req: Request, method: http.Method, path: str, move body: Vec<u8>, config: Config) -> http.ClientRequest
+    fails { http.InvalidHeader }
+{
+    let call = http.ClientRequest.new(method, "${config.upstream}$path")
+        .with_timeout(http.ClientTimeout { connect_ms: 30_000, headers_ms: TIMEOUT_MS, total_ms: TIMEOUT_MS, idle_ms: TIMEOUT_MS })
+        .with_max_response_bytes(NO_LIMIT)
+    if !body.is_empty() { call = call.with_bytes_body(move body) }
+    for h in req.headers {
+        if !dropped(DROP_REQUEST, h.name) { call = call.with_header(h.name, h.value)? }
+    }
+    // Anthropic-style clients send x-api-key; the rest use a bearer token.
+    if req.header("x-api-key") is .Some(_) {
+        call.with_header("x-api-key", config.key)?
+    } else {
+        call.with_bearer(config.key)?
+    }
+}
+
+priv fn model(fd: std.os.Fd, req: Request, config: Config)
+    needs { http.Client, std.sys.Net, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ek.Fail }
+{
+    let at = ek.now()
+    ek.cost.check(config.state, PURPOSE, at) catch {
+        ek.Fail { why } => refuse(fd, "429 Too Many Requests", why)?,
+    }
+    let method = method_of(req.method) ?? {
+        refuse(fd, "405 Method Not Allowed", "ek proxy does not forward ${req.method}")?
+        return
+    }
+    let path = req.target[MODEL_PREFIX.len()..].clone()
+    let body = ensure_stream_usage(path, req.body)
+    let sent = std.json.Value.parse_bytes(body) ?? std.json.Value.Null
+    let name = ek.json.text(sent, "model") ?? "unknown"
+    let call = upstream_call(req, method, path, move body, config) catch {
+        _ => {
+            refuse(fd, "400 Bad Request", "a request header has characters it cannot have")?
+            return
+        },
+    }
+    let opened = match (try http.Client.open(call)) {
+        .Ok(r) => move r,
+        .Err(e) => {
+            refuse(fd, "502 Bad Gateway", "model API: ${e.describe()}")?
+            return
+        },
+    }
+    let (status, headers, handle) = http.OpenedResponse.into_parts(move opened)
+    defer http.Client.close_body_quiet(move handle)
+
+    let head = std.bytes.Bytes.new()
+    head.push_str(http.status_line(status))
+    for h in headers.entries() {
+        if dropped(DROP_RESPONSE, h.name) { continue }
+        head.push_str("${h.name}: ")
+        head.push_bytes(h.value)
+        head.push_str("\r\n")
+    }
+    head.push_str("Connection: close\r\n\r\n")
+    // When the cage's client leaves, keep reading, so the call is still counted.
+    let client_gone = (try std.sys.Net.send(fd, head.view_of())) is .Err(_)
+    let meter = Meter {}
+    loop {
+        let chunk = http.Client.read_body(mut handle, CHUNK) catch {
+            e => {
+                std.sys.Stdio.eprintln("ek proxy: reading the model's response: ${e.describe()}")
+                break
+            },
+        }
+        meter.feed(chunk.data)
+        if !client_gone && !chunk.data.is_empty() {
+            client_gone = (try std.sys.Net.send(fd, chunk.data)) is .Err(_)
+        }
+        if chunk.done { break }
+    }
+    meter.finish()
+    // Record before closing, so the call is in the ledger by the time the
+    // client sees the end of the response.
+    if status >= 200 && status < 300 {
+        let _ = ek.cost.record(config.state, PURPOSE, name, meter.usage, at)?
+        if config.root != config.state {
+            let _ = ek.cost.record(config.root, PURPOSE, name, meter.usage, at)?
+        }
+    }
+    let _ = try std.sys.Net.shutdown_write(fd)
+}

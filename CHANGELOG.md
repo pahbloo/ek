@@ -2,6 +2,27 @@
 
 Each version's section becomes its GitHub release notes.
 
+## 0.0.7
+
+ek is now written in Blood (https://github.com/anomalyco/blood) instead of
+Rust. The commands, the files in `.ek/`, the cage and the approved policies are
+the same: a repository that works with 0.0.6 works with 0.0.7 as it is.
+
+**Before you upgrade:** Blood is pre-alpha, and its TLS and cryptography have
+not been audited. Your API key travels through them, so use a key with a low
+spending limit at the provider.
+
+- `cargo install ek` stops at 0.0.6. From now on, download the binary below.
+  There is also one for Linux on arm64. macOS is Apple Silicon only, as before.
+- The proxy image is built from the released binary, with its checksum
+  verified, instead of being compiled on your machine.
+- Model calls need a server with TLS 1.3. ek no longer uses `HTTPS_PROXY` or
+  `SSL_CERT_FILE` for its own calls.
+- When the agent could not be started, `ek loop work` says "ek could not run
+  it" instead of "exit -1".
+- The proxy refuses a request with an unreadable `Content-Length` instead of
+  taking it as 0, and headers over 256 KiB.
+
 ## 0.0.6
 
 The first work loop: a backlog item goes to a change waiting for review,
