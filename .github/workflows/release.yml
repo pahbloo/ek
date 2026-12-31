@@ -75,7 +75,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ek-v*.*
+          path: |
+            ek-v*.tar.gz
+            ek-v*.zip
 
   release:
     needs: [version, binaries]
@@ -87,7 +89,7 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Checksums (the proxy image checks them, see src/cage.blood)
-        run: cd dist && sha256sum ek-v* > SHA256SUMS.txt
+        run: cd dist && sha256sum *.tar.gz *.zip > SHA256SUMS.txt
       - name: Release notes from CHANGELOG.md
         run: |
           awk -v v="${{ needs.version.outputs.version }}" '
