@@ -20,3 +20,4 @@
 2026-12-18 | Claude | 0.0.5: approved policy hash outside the repository; `ek policy [approve]`; cage, proxy and interview stop on unapproved change (PR) | n/a
 2026-12-18 | Claude | 0.0.6: backlog (`ek backlog`), loop files, `ek loop work` commits the top item's change on a branch for review (PR) | n/a
 2026-12-30 | agent | 0.0.7: motor converted from Rust to Blood 0.0.27, same behavior; CI, release and docs follow (PR) | n/a
+2026-12-31 | agent | 0.0.7 released: ek in Blood; backlog 0001: deprecation notice on crates.io | n/a
