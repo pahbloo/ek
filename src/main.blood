@@ -1,0 +1,184 @@
+/// ek: the motor.
+///
+/// The motor is generic. It must never contain anything specific to one
+/// product or exercise. `generic_tests.blood` enforces this.
+namespace ek
+
+const HELP: str = """
+    ek - plants a self-improving harness in a repository
+
+    USAGE:
+        ek init [--spec <path>]        Plant the seed in the current repository
+        ek interview                   Ask only what the spec and answers leave open
+                                       (needs EK_API_KEY and EK_MODEL; EK_API_BASE
+                                       defaults to https://openrouter.ai/api/v1)
+        ek cage -- <command> [args]    Run a command (e.g. a coding agent) in the cage:
+                                       no network but ek's proxy, model calls through
+                                       the proxy with the brake, key kept outside
+        ek policy [approve]            Is .ek/policy.toml approved? 'approve' records
+                                       its hash outside the repository; on any other
+                                       change ek stops and opens a question
+        ek backlog [add <title>]       List the backlog in order, or add an item
+        ek loop work                   Run the work loop once: the top backlog item,
+                                       an agent in the cage (.ek/loops/work.md), the
+                                       result committed on a branch for review
+        ek cost                        Spending today and this month against the caps
+        ek ask [--from <name>] [--to <name>] <text>
+                                       Open a question for a person or role
+        ek questions [--all] [--to <name>]
+                                       List open questions (--all includes answered)
+        ek answer <id> [text]          Answer a question (reads a line if no text)
+        ek version                     Print the version
+        ek help                        Print this help
+    """
+
+const ROOT: str = "."
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        let name = args.get_cloned(0) ?? "help"
+        try {
+            match name {
+                "interview" => {
+                    let _ = ek.policy.check(ROOT)?
+                    let api = ek.interview.Api.from_env()?
+                    provide { http.DnsLookup, tls.Unaudited, http.Client.Reactor(ek.proxy.client_config()), ek.interview.Model.Api(api) } {
+                        interview()?
+                    }
+                    0
+                },
+                // Runs inside the sidecar container; not meant to be typed by hand.
+                "proxy" => {
+                    let config = ek.proxy.Config.from_env()?
+                    let port = std.num.parse_u64(ek.env("EK_PROXY_PORT") ?? "8080") ?? 0
+                    if port == 0 || port > 65_535 { fail Fail { why: "EK_PROXY_PORT is not a port" } }
+                    provide { http.DnsLookup, tls.Unaudited, http.Client.Reactor(ek.proxy.client_config()) } {
+                        ek.proxy.serve(port.to_u16(), config)?
+                    }
+                    0
+                },
+                "loop" => {
+                    loop_once(args)?
+                    0
+                },
+                "cage" => ek.cage.run_cage(ROOT, after_dashes(args))?,
+                _ => {
+                    simple(name, args)?
+                    0
+                },
+            }
+        } catch {
+            Fail { why } => {
+                std.sys.Stdio.eprintln("error: $why")
+                1
+            },
+        }
+    }
+}
+
+/// The commands that only read and write files.
+priv fn simple(name: str, args: Vec<str>)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Fail }
+{
+    let sub = args.get_cloned(1)
+    match name {
+        "init" => {
+            ek.seed.plant(ROOT, flag_value(args, "--spec"))?
+            let _ = ek.policy.approve(ROOT)?
+            say("Policy approved: change .ek/policy.toml only with 'ek policy approve'.")
+        },
+        "policy" => match sub {
+            .None => ek.policy.status(ROOT)?,
+            .Some("approve") => say("Policy approved (${short(ek.policy.approve(ROOT)?)}). Hash kept outside the repository."),
+            .Some(other) => fail Fail { why: "unknown 'ek policy $other'. Use 'ek policy' or 'ek policy approve'." },
+        },
+        "backlog" => match sub {
+            .None => ek.backlog.list(ROOT)?,
+            .Some("add") => say("Added backlog item ${ek.backlog.add(ROOT, std.text.join(positional(args, 2, []), " "))?}."),
+            .Some(other) => fail Fail { why: "unknown 'ek backlog $other'. Use 'ek backlog' or 'ek backlog add <title>'." },
+        },
+        "cost" => ek.cost.report(ROOT, now())?,
+        "ask" => {
+            let from = flag_value(args, "--from") ?? "human"
+            let to = flag_value(args, "--to") ?? "human"
+            let text = std.text.join(positional(args, 1, ["--from", "--to"]), " ")
+            say("Opened question ${ek.questions.ask(ROOT, from, to, text)?}.")
+        },
+        "questions" => ek.questions.list(ROOT, args.contains("--all"), flag_value(args, "--to"))?,
+        "answer" => {
+            let rest = positional(args, 1, [])
+            if rest.is_empty() { fail Fail { why: "usage: ek answer <id> [text]" } }
+            ek.questions.answer(ROOT, rest[0], std.text.join(rest[1..].to_vec(), " "))?
+        },
+        "version" | "--version" | "-V" => say("ek $VERSION"),
+        "help" | "--help" | "-h" => say(HELP),
+        _ => fail Fail { why: "unknown command '$name'. Run 'ek help'." },
+    }
+}
+
+priv fn interview() needs { ek.interview.Model, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { Fail } {
+    let out = ek.interview.run(ROOT)?
+    if out.opened.is_empty() {
+        say("Nothing new to ask: the spec, the answers and the open questions cover the checklist.")
+    } else {
+        say("Opened ${out.opened.len()} question(s): ${std.text.join(out.opened, ", ")}. See 'ek questions'.")
+    }
+    match out.cost {
+        .Some(c) => say("Cost: ${std.text.fmt_f64_fixed(c, 4)} USD (recorded in .ek/ledger.csv)."),
+        .None => say("Cost unknown: set prices in .ek/ek.toml."),
+    }
+}
+
+priv fn loop_once(args: Vec<str>)
+    needs { std.tasks.Tasks, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Stdio } fails { Fail }
+{
+    let name = args.get_cloned(1) ?? fail Fail { why: "usage: ek loop <name>   (e.g. ek loop work)" }
+    let _ = ek.policy.check(ROOT)?
+    let outcome = ek.loops.work(ROOT, name) { line => try ek.cage.run_cage(ROOT, line) }?
+    match outcome {
+        .Idle => say("Nothing to do: no 'todo' item in .ek/backlog/."),
+        .Done { item, branch } => say("Item $item done on branch $branch. Review it; merging it closes the item."),
+        .Failed { item, branch, why } => say("The agent failed ($why) on item $item. What it left is on branch $branch; the item is still 'todo'. Delete or fix the branch before the next run."),
+    }
+}
+
+/// The command after `--`, or everything after `cage` without one.
+pub fn after_dashes(args: Vec<str>) -> Vec<str> {
+    let from: u64 = 1
+    for i in 1..args.len() {
+        if args[i] == "--" {
+            from = i + 1
+            break
+        }
+    }
+    if from >= args.len() { [] } else { args[from..].to_vec() }
+}
+
+/// Value after a flag, e.g. `--spec path`.
+pub fn flag_value(args: Vec<str>, flag: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == flag { return args.get_cloned(i + 1) }
+    }
+    .None
+}
+
+/// Arguments from `from` on that are neither flags nor values of the given
+/// value-taking flags.
+pub fn positional(args: Vec<str>, from: u64, value_flags: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let skip = false
+    for i in from..args.len() {
+        let a = args[i]
+        let takes_value = false
+        for f in value_flags { takes_value = takes_value || f == a }
+        if skip {
+            skip = false
+        } else if takes_value {
+            skip = true
+        } else if !a.starts_with("--") {
+            out.push(a.clone())
+        }
+    }
+    out
+}

@@ -1,0 +1,134 @@
+/// The backlog: work items in `.ek/backlog/`, one Markdown file each.
+///
+/// ```text
+/// ---
+/// id: 0001
+/// status: todo        (todo, doing or done)
+/// rank: 10            (lower comes first; set by the project's own criteria)
+/// ---
+///
+/// # <title>
+///
+/// <what to do and how we know it is done>
+/// ```
+///
+/// The motor does not choose an ordering method: whoever orders the backlog
+/// writes `rank`, following the criteria the project chose in its interview.
+namespace ek.backlog
+
+@derive(Eq)
+pub struct Item {
+    pub id: str,
+    pub status: str,
+    /// `None` when missing or not a number: such items come last.
+    pub rank: Option<f64>,
+    pub title: str,
+    pub path: str,
+}
+
+priv fn dir(root: str) -> str { std.path.join(root, ".ek/backlog") }
+
+/// Branch name for this item, e.g. `ek/0003-fix-the-login`.
+pub fn Item.branch(i: Item) -> str {
+    let s = ek.questions.slug(i.title)
+    if s.is_empty() { "ek/${i.id}" } else { "ek/${i.id}-$s" }
+}
+
+priv fn title(content: str) -> str {
+    for line in content.lines() {
+        if ek.after(line, "# ") is .Some(t) { return t.trim() }
+    }
+    ""
+}
+
+priv fn rank(content: str) -> Option<f64> {
+    let r = std.num.parse_f64(ek.questions.field(content, "rank")) catch { std.Malformed { .. } => return .None }
+    if r.is_nan() { .None } else { .Some(r) }
+}
+
+priv fn before(a: Item, b: Item) -> Ordering {
+    match (a.rank, b.rank) {
+        (.Some(_), .None) => .Less,
+        (.None, .Some(_)) => .Greater,
+        (.Some(x), .Some(y)) if x < y => .Less,
+        (.Some(x), .Some(y)) if x > y => .Greater,
+        _ => a.id.cmp(b.id),
+    }
+}
+
+/// Every item, best rank first; ties by id.
+pub fn load(root: str) -> Vec<Item> needs { std.sys.Fs } fails { ek.Fail } {
+    let items: Vec<Item> = []
+    if !ek.exists(dir(root)) { return items }
+    for path in ek.entries(dir(root))? {
+        let content = ek.read_text(path)?
+        items.push(Item {
+            id: ek.questions.field(content, "id"),
+            status: ek.questions.field(content, "status"),
+            rank: rank(content),
+            title: title(content),
+            path: path.clone(),
+        })
+    }
+    items.sort_by { a, b => before(a, b) }
+    items
+}
+
+/// The item a work loop takes next: the best ranked `todo`.
+pub fn next(root: str) -> Option<Item> needs { std.sys.Fs } fails { ek.Fail } {
+    for i in move load(root)? {
+        if i.status == "todo" { return .Some(i) }
+    }
+    .None
+}
+
+/// Changes the `status:` line of an item.
+pub fn set_status(item: Item, status: str) needs { std.sys.Fs } fails { ek.Fail } {
+    let done = false
+    let out = ""
+    for line in ek.read_text(item.path)?.lines() {
+        if !done && std.text.trim_start(line).starts_with("status:") {
+            done = true
+            out.push("status: $status\n")
+        } else {
+            out.push("$line\n")
+        }
+    }
+    if !done { fail ek.Fail { why: "${item.path}: no status line" } }
+    ek.write_text(item.path, out)?
+}
+
+/// `ek backlog add <title>`: a new `todo` item, ranked after the others.
+pub fn add(root: str, title: str) -> str needs { std.sys.Fs } fails { ek.Fail } {
+    let name = title.trim()
+    if name.is_empty() { fail ek.Fail { why: "usage: ek backlog add <title>" } }
+    let items = load(root)?
+    let top: f64 = 0.0
+    for i in items {
+        if i.rank is .Some(r) && r > top { top = r }
+    }
+    let id = ek.questions.next_id([i.id.clone() for i in items])
+    ek.write_text(
+        std.path.join(dir(root), "$id-${ek.questions.slug(name)}.md"),
+        "---\nid: $id\nstatus: todo\nrank: ${ek.number(top + 10.0)}\n---\n\n# $name\n\n<What to do, and how we know it is done.>\n",
+    )?
+    id
+}
+
+priv fn pad(s: str, width: u64) -> str {
+    let out = ""
+    std.text.push_pad_end(mut out, s, width, std.text.Char(' '))
+    out
+}
+
+/// `ek backlog`: items not done, in order.
+pub fn list(root: str) needs { std.sys.Fs, std.sys.Stdio } fails { ek.Fail } {
+    let shown: u64 = 0
+    for i in load(root)? {
+        if i.status == "done" { continue }
+        let rank: str = match i.rank { .Some(r) => ek.number(r), .None => "-" }
+        ek.say("${i.id}  ${pad(i.status, 5)}  rank ${pad(rank, 6)} ${i.title}")
+        shown += 1
+    }
+    if shown == 0 { ek.say("The backlog is empty. Add an item with 'ek backlog add <title>'.") }
+}

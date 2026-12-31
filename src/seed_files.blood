@@ -1,0 +1,176 @@
+/// Generated from seed/ by `blood run ek.embed.main`. Do not edit.
+namespace ek.seed_files
+
+pub const AGENTS: str = r###"# Instructions for agents
+
+This repository has an ek harness. Everything about how this software is made
+lives in `.ek/`, next to the code. Read this file first, then `.ek/goal.md`.
+
+## Before writing code
+
+1. Read the spec (path in `.ek/ek.toml`) and `.ek/goal.md`.
+2. Make sure the interview ran (`ek interview`): it compares the spec with
+   `.ek/checklist.md` and opens questions for what is missing. If you find
+   another unsettled item, open a question: `ek ask --from agent "<question>"`.
+3. Do not ask about anything the spec already says. Unneeded questions cost
+   human time, and human time is the main metric.
+4. Do not guess an answer to an open question. Wait, or work on something the
+   question does not block.
+
+## How to work
+
+- One task, one purpose, one small change. Small pull requests.
+- Test first: write the failing test, then the code (TDD).
+- Build only what a task needs now (YAGNI).
+- Keep the fast checks green after every change: build, tests, lint.
+- Record what you did in `.ek/journal/` (one line per change is enough).
+
+## What you must not do
+
+- Change `.ek/policy.toml`. Only a human changes the policy.
+- Change your own instructions. Propose the change as a question instead.
+- Change architecture, security or public interfaces without a human decision.
+- Put secrets (API keys, passwords) anywhere in the repository.
+"###
+
+pub const GOAL: str = r###"# Goal
+
+What this software is for, and how we know it is getting better.
+A human writes and approves this file. Agents read it and never change it.
+
+## Purpose
+
+(One or two sentences: what the software does and for whom.)
+
+## Measures
+
+| Kind | Measure | How it is collected |
+| --- | --- | --- |
+| Effectiveness | (is the software doing its job for its users?) | |
+| Efficacy | (do changes do what they promised? tests pass, bugs stay fixed) | |
+| Efficiency | cost and time per change | ek records them |
+
+Efficiency is never optimized alone: a change that is cheaper but less
+effective or less correct is worse.
+"###
+
+pub const CHECKLIST: str = r###"# What every project needs to know
+
+Before the first line of product code, each item below must be settled by the
+spec, by `.ek/goal.md` or by an answered question in `.ek/questions/`.
+Ask only about the items that are still open.
+
+- [ ] Purpose: what the software does and for whom
+- [ ] Measurable goal: how we know it is working (effectiveness)
+- [ ] Scope: what is explicitly out of scope
+- [ ] Language
+- [ ] Framework and main libraries
+- [ ] Where it runs: the server or hosting provider (a container format or
+      a start command does not settle this)
+- [ ] How it is started and deployed
+- [ ] Data: what is stored, and where
+- [ ] Acceptance: how a milestone is verified
+- [ ] Cost cap: maximum spend per day or per run
+- [ ] Prioritization: who sets the value of backlog items, how items are
+      ordered (criteria and method), and how effort is estimated
+- [ ] Decision rights: what agents may decide alone, and what needs a human
+"###
+
+pub const POLICY: str = r###"# Isolation policy for this repository.
+#
+# Only a human changes this file. When a human approves it, ek stores its hash
+# OUTSIDE the repository ('ek policy approve'). If the file changes without
+# approval, ek stops every loop and the cage, and asks the human.
+
+[cost]
+# Maximum spend in US dollars, per UTC day and per UTC month. 0 means "not set".
+# With no cap set, only the interview may call a model (it asks for the cap).
+# With a cap set, model prices must be set in .ek/ek.toml.
+cap_per_day = 0
+cap_per_month = 0
+
+[network]
+# Hosts the cage may reach over HTTPS, through ek's proxy. "example.com" allows
+# that host only; "*.example.com" allows its subdomains. The model API is not
+# listed here: it is reached through the proxy, so the key never enters the cage.
+allow = []
+
+[mounts]
+# Host paths mounted into the cage besides the repository itself.
+extra = []
+
+[human]
+# Changes that always stop and wait for a human.
+requires_approval = ["architecture", "security", "public interfaces", "policy", "goal"]
+"###
+
+pub const QUESTIONS: str = r###"# Questions
+
+Each file here is a question or a piece of work for a person or role (the
+`assignee`), opened by a loop, an agent or a person. Answer with `ek answer <id>`, or edit the file in any tool: write the
+answer under `# Answer` and change `status: open` to `status: answered`.
+
+A loop that asked a question waits for the answer. Answered questions stay
+here as the record of decisions; agents read them before asking again.
+"###
+
+pub const JOURNAL: str = r###"# Journal
+
+What is happening in this repository, for humans.
+
+- `feed.md`: one line per thing a loop or agent did, newest last.
+- `YYYY-MM-DD.md`: daily summary.
+- `week-YYYY-WW.md`: weekly article.
+
+The summaries are written by a separate loop that did not do the work.
+They also list the decisions waiting for a human.
+"###
+
+pub const BACKLOG: str = r###"# Backlog
+
+One file per work item: `NNNN-slug.md`. `ek backlog` lists them in order;
+`ek backlog add <title>` adds one.
+
+```
+---
+id: 0001
+status: todo
+rank: 10
+---
+
+# <title>
+
+<What to do, and how we know it is done.>
+```
+
+- `status`: `todo`, `doing` or `done`.
+- `rank`: lower comes first. Whoever orders the backlog sets it, following the
+  prioritization the project chose (see `.ek/checklist.md`).
+
+`ek loop work` takes the best ranked `todo` item, runs the agent in the cage
+on a branch `ek/<id>-<slug>`, and commits the result there with the item
+marked `done`. Merging the branch closes the item. While a branch waits for
+review, the loop does not start another item.
+"###
+
+pub const LOOP_WORK: str = r###"---
+purpose: finish the top backlog item with a small, tested change
+# The agent runtime's command line, run in the cage. Switching the runtime is
+# changing this line; the cage image (cage_image in .ek/ek.toml) must contain
+# it. Placeholders: {model}, {prompt} (the whole prompt as one argument),
+# {prompt_file} (a file in the cage holding the prompt). Examples:
+#   command: opencode run -m {model} {prompt}
+#   command: claude -p {prompt} --model {model}
+model:
+command: opencode run {prompt}
+---
+
+<!-- Instructions for the agent. They are crutches: adjustable per model,
+     tightened after repeated mistakes, removed when they stop helping.
+     The guardrails (cage, policy, no commits) are added by ek and stay. -->
+
+- Read the task and the decisions it depends on before changing code.
+- Write the failing test first, then the code that makes it pass.
+- Keep the change as small as the task allows.
+- Run the build, the tests and the linters before you finish; leave them green.
+"###

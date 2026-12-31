@@ -1,0 +1,169 @@
+/// The question queue.
+///
+/// Every question for a human is a Markdown file in `.ek/questions/`.
+/// Any tool can read or answer it: the terminal, an editor, a phone.
+/// A loop that asks a question waits until the file says `status: answered`.
+namespace ek.questions
+
+pub struct Question {
+    pub id: str,
+    pub path: str,
+    pub status: str,
+    pub asked_by: str,
+    pub assignee: str,
+    pub text: str,
+    pub answer: str,
+}
+
+priv fn dir(root: str) -> str { std.path.join(root, ".ek/questions") }
+
+/// The value of a `name: value` line; empty when missing.
+pub fn field(content: str, name: str) -> str {
+    for line in content.lines() {
+        if ek.after(line, "$name:") is .Some(rest) { return rest.trim() }
+    }
+    ""
+}
+
+/// The text under `# heading`, up to the next one.
+pub fn section(content: str, heading: str) -> str {
+    let out: Vec<str> = []
+    let inside = false
+    for line in content.lines() {
+        if ek.after(line, "# ") is .Some(title) {
+            inside = title.trim() == heading
+        } else if inside {
+            out.push(line.clone())
+        }
+    }
+    std.text.join(out, "\n").trim()
+}
+
+/// Every question, by id.
+pub fn load(root: str) -> Vec<Question> needs { std.sys.Fs } fails { ek.Fail } {
+    let d = dir(root)
+    if !ek.exists(d) { fail ek.Fail { why: "no .ek/questions/ here. Run 'ek init' first." } }
+    let qs: Vec<Question> = []
+    for path in ek.entries(d)? {
+        let content = ek.read_text(path)?
+        qs.push(Question {
+            id: field(content, "id"),
+            status: field(content, "status"),
+            asked_by: field(content, "asked_by"),
+            assignee: field(content, "assignee"),
+            text: section(content, "Question"),
+            answer: section(content, "Answer"),
+            path: path.clone(),
+        })
+    }
+    qs.sort_by { a, b => a.id.cmp(b.id) }
+    qs
+}
+
+/// The first six words of `text` in lowercase ASCII, joined with `-`.
+pub fn slug(text: str) -> str {
+    let words: Vec<str> = []
+    let word = ""
+    let lower = std.text.lower(text)
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        if (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') {
+            word.push(lower[i..i + 1])
+        } else if !word.is_empty() {
+            words.push(word)
+            word = ""
+        }
+    }
+    if !word.is_empty() { words.push(word) }
+    words.truncate(6)
+    std.text.join(words, "-")
+}
+
+/// One more than the highest numeric id in `ids`.
+pub fn next_id(ids: Vec<str>) -> str {
+    let top: u64 = 0
+    for id in ids {
+        let n = std.num.parse_u64(id) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        if n < 4_294_967_295 { top = std.num.max(top, n) }
+    }
+    ek.four(top + 1)
+}
+
+/// Ids of open questions whose text is exactly `text`.
+pub fn open_ids_with_text(root: str, text: str) -> Vec<str> needs { std.sys.Fs } fails { ek.Fail } {
+    let want = text.trim()
+    [q.id.clone() for q in load(root)? if q.status == "open" && q.text == want]
+}
+
+/// Opens a question for `to` (a person or role) and returns its id.
+pub fn ask(root: str, from: str, to: str, text: str) -> str
+    needs { std.sys.Fs, std.sys.Clock } fails { ek.Fail }
+{
+    let body = text.trim()
+    if body.is_empty() {
+        fail ek.Fail { why: "usage: ek ask [--from <name>] [--to <name>] <text>" }
+    }
+    let id = next_id([q.id.clone() for q in load(root)?])
+    ek.write_text(
+        std.path.join(dir(root), "$id-${slug(body)}.md"),
+        "---\nid: $id\nstatus: open\nasked_by: $from\nassignee: $to\nasked_at: ${ek.now()}\nanswered_at:\n---\n\n# Question\n\n$body\n\n# Answer\n\n",
+    )?
+    id
+}
+
+pub fn list(root: str, all: bool, to: Option<str>) needs { std.sys.Fs, std.sys.Stdio } fails { ek.Fail } {
+    let shown: u64 = 0
+    for q in load(root)? {
+        if !all && q.status != "open" { continue }
+        if to is .Some(who) && q.assignee != who { continue }
+        let lines = q.text.lines()
+        let first = lines.get_cloned(0) ?? ""
+        ek.say("[${q.id}] ${q.status} (${q.asked_by} -> ${q.assignee}): $first")
+        shown += 1
+    }
+    if shown == 0 { ek.say("No open questions.") }
+}
+
+/// Whether two ids are the same number: `1` finds `0001`.
+priv fn same_id(a: str, b: str) -> bool {
+    a == b || no_zeros(a) == no_zeros(b)
+}
+
+priv fn no_zeros(s: str) -> str {
+    let i: u64 = 0
+    while i < s.len() && s.byte(i) == '0' { i += 1 }
+    s[i..].clone()
+}
+
+/// One line typed by the person.
+priv fn read_line() -> str needs { std.sys.Stdio } fails { ek.Fail } {
+    let buf = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Stdio.read_in(mut buf) catch {
+            std.sys.IoError { kind, .. } => fail ek.Fail { why: "reading the answer: $kind" },
+        }
+        if n == 0 || std.bytes.find(buf.view_of(), 0, buf.len(), b"\n") < buf.len() { break }
+    }
+    let lines = std.text.from_utf8_lossy(buf.view_of()).lines()
+    lines.get_cloned(0) ?? ""
+}
+
+pub fn answer(root: str, id: str, text: str)
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { ek.Fail }
+{
+    let qs = load(root)?
+    let at = qs.find_index({ q => same_id(q.id, id) }) ?? qs.len()
+    if at == qs.len() { fail ek.Fail { why: "no question with id $id" } }
+    let q = qs.swap_remove(at) ?? fail ek.Fail { why: "no question with id $id" }
+    if q.status == "answered" { fail ek.Fail { why: "question ${q.id} is already answered" } }
+    let given = text.trim()
+    if given.is_empty() {
+        ek.put_out("${q.text}\n\n> ")
+        given = read_line()?.trim()
+    }
+    if given.is_empty() { fail ek.Fail { why: "empty answer; nothing saved" } }
+    let opened = ek.replace_first(ek.read_text(q.path)?, "status: open", "status: answered")
+    let dated = ek.replace_first(opened, "answered_at:", "answered_at: ${ek.now()}")
+    ek.write_text(q.path, "${std.text.trim_end(dated)}\n$given\n")?
+    ek.say("Answered question ${q.id}.")
+}

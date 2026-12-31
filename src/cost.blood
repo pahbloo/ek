@@ -1,0 +1,247 @@
+/// Cost ledger and cost brake.
+///
+/// Every model call is recorded in `.ek/ledger.csv`. Before a call, the brake
+/// compares what was spent today and this month (UTC) with the caps in
+/// `.ek/policy.toml`. With no cap set, only the interview may call a model:
+/// the interview is what asks for the cap.
+namespace ek.cost
+
+pub const HEADER: str = "time,purpose,model,input_tokens,output_tokens,cost_usd\n"
+
+/// The only purpose allowed to call a model before a cost cap exists.
+pub const INTERVIEW: str = "interview"
+
+const DAY: u64 = 86_400
+
+/// Tokens used by one call, plus its cost when the provider reports it.
+@derive(Eq, Copy)
+pub struct Usage {
+    pub input_tokens: u64 = 0,
+    pub output_tokens: u64 = 0,
+    pub reported_cost: Option<f64> = .None,
+}
+
+/// Prices in US dollars per million tokens, from `.ek/ek.toml`.
+@derive(Eq, Copy)
+pub struct Prices {
+    pub input: f64,
+    pub output: f64,
+}
+
+/// Caps in US dollars from `.ek/policy.toml`. `None` means not set.
+@derive(Eq, Copy)
+pub struct Caps {
+    pub per_day: Option<f64> = .None,
+    pub per_month: Option<f64> = .None,
+}
+
+priv fn count(s: str, byte: u8) -> u64 {
+    let n: u64 = 0
+    for i in 0..s.len() {
+        if s.byte(i) == byte { n += 1 }
+    }
+    n
+}
+
+/// A line without its trailing comment. A `#` inside quotes is not a comment.
+priv fn uncomment(line: str) -> str {
+    let at = line.find(" #") catch { NotFound { .. } => return line.clone() }
+    let head = line[..at]
+    if count(head, '"') % 2 == 0 { head.trim() } else { line.clone() }
+}
+
+/// Value of `key = value` in a TOML-like file, inside `section`
+/// (`""` = before any section). Quotes around the value are removed.
+pub fn value(text: str, section: str, key: str) -> Option<str> {
+    let current = ""
+    for raw in text.lines() {
+        let trimmed = raw.trim()
+        if trimmed.starts_with("#") { continue }
+        let line = uncomment(trimmed)
+        if line.len() >= 2 && line.starts_with("[") && line.ends_with("]") {
+            current = line[1..line.len() - 1].trim()
+            continue
+        }
+        if current != section { continue }
+        let eq = line.find("=") catch { NotFound { .. } => continue }
+        if line[..eq].trim() != key { continue }
+        let v = line[eq + 1..].trim()
+        return .Some(if v.starts_with("[") { v } else { std.text.trim_matches(v, "\"") })
+    }
+    .None
+}
+
+/// A one-line TOML array of strings, e.g. `allow = ["a.com", "b.org"]`.
+pub fn list(text: str, section: str, key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let v = value(text, section, key) ?? ""
+    let inner = std.text.trim_matches(std.text.trim_matches(v, "["), "]")
+    for part in inner.split(",") {
+        let s = std.text.trim_matches(part.trim(), "\"")
+        if !s.is_empty() { out.push(s) }
+    }
+    out
+}
+
+pub fn number(text: str, section: str, key: str) -> Option<f64> {
+    let v = value(text, section, key)?
+    .Some(std.num.parse_f64(v) catch { std.Malformed { .. } => return .None })
+}
+
+priv fn positive(text: str, key: str) -> Option<f64> {
+    let v = number(text, "cost", key)?
+    if v > 0.0 { .Some(v) } else { .None }
+}
+
+pub fn read_caps(root: str) -> Caps needs { std.sys.Fs } {
+    let text = ek.read_text(std.path.join(root, ".ek/policy.toml")) ?? ""
+    Caps { per_day: positive(text, "cap_per_day"), per_month: positive(text, "cap_per_month") }
+}
+
+pub fn read_prices(root: str) -> Option<Prices> needs { std.sys.Fs } {
+    let text = ek.read_text(std.path.join(root, ".ek/ek.toml")) ?? ""
+    .Some(Prices {
+        input: number(text, "", "price_input_per_mtok")?,
+        output: number(text, "", "price_output_per_mtok")?,
+    })
+}
+
+/// Cost of a call: the provider's figure when given, else tokens times prices.
+pub fn cost_of(usage: Usage, prices: Option<Prices>) -> Option<f64> {
+    if usage.reported_cost is .Some(c) { return .Some(c) }
+    let p = prices?
+    .Some((usage.input_tokens.to_f64() * p.input + usage.output_tokens.to_f64() * p.output) / 1_000_000.0)
+}
+
+/// A Unix time in UTC, laid out by `form` (`%Y-%m-%d` and so on).
+priv fn civil(unix: u64, form: str) -> str {
+    let last: u64 = 253_402_300_799 // 9999-12-31, so a damaged ledger line cannot overflow
+    let ns = std.num.min(unix, last).to_i64()
+    // Nanoseconds since 1970 fit an i64 only until 2262.
+    let capped = std.num.min(ns, 9_223_372_035)
+    std.time.format_civil(std.time.utc(std.time.Timestamp { ns: capped * 1_000_000_000 }), form)
+}
+
+/// `YYYY-MM-DD` in UTC.
+pub fn date(unix: u64) -> str { civil(unix, "%Y-%m-%d") }
+
+/// `YYYY-MM` in UTC.
+pub fn month(unix: u64) -> str { civil(unix, "%Y-%m") }
+
+/// One line of the ledger; `cost` is `None` when it is not known.
+@derive(Copy)
+struct Call {
+    time: u64,
+    cost: Option<f64>,
+}
+
+priv fn calls(root: str) -> Vec<Call> needs { std.sys.Fs } {
+    let text = ek.read_text(std.path.join(root, ".ek/ledger.csv")) ?? ""
+    let out: Vec<Call> = []
+    for line in text.lines() {
+        let cols = line.split(",")
+        // The header and damaged lines have no time.
+        let time = std.num.parse_u64(cols[0]) catch { std.Malformed { .. } | std.Overflow { .. } => continue }
+        let cost: Option<f64> = if cols.len() > 5 {
+            match (try std.num.parse_f64(cols[5])) { .Ok(c) => .Some(c), .Err(_) => .None }
+        } else { .None }
+        out.push(Call { time, cost })
+    }
+    out
+}
+
+/// Calls recorded at or after `from`: total known cost, and how many calls
+/// have no known cost.
+pub fn since(root: str, from: u64) -> (f64, u64) needs { std.sys.Fs } {
+    let total: f64 = 0.0
+    let unknown: u64 = 0
+    for c in calls(root) {
+        if c.time < from { continue }
+        match c.cost {
+            .Some(x) => { total += x },
+            .None => { unknown += 1 },
+        }
+    }
+    (total, unknown)
+}
+
+/// Money spent so far.
+@derive(Eq, Copy)
+pub struct Spent {
+    pub today: f64 = 0.0,
+    pub month: f64 = 0.0,
+    pub calls: u64 = 0,
+    /// Calls whose cost is unknown (no prices and none reported).
+    pub unknown: u64 = 0,
+}
+
+pub fn spent(root: str, now: u64) -> Spent needs { std.sys.Fs } {
+    let s = Spent {}
+    let this_month = month(now)
+    for c in calls(root) {
+        if month(c.time) != this_month { continue }
+        s.calls += 1
+        match c.cost {
+            .Some(x) => {
+                s.month += x
+                if c.time / DAY == now / DAY { s.today += x }
+            },
+            .None => { s.unknown += 1 },
+        }
+    }
+    s
+}
+
+priv fn usd(x: f64) -> str { std.text.fmt_f64_fixed(x, 4) }
+
+/// The brake: may a call for `purpose` happen now?
+pub fn check(root: str, purpose: str, now: u64) needs { std.sys.Fs } fails { ek.Fail } {
+    let caps = read_caps(root)
+    if caps.per_day is .None && caps.per_month is .None {
+        if purpose == INTERVIEW { return }
+        fail ek.Fail { why: "no cost cap in .ek/policy.toml: only the interview may call a model. Set cap_per_day or cap_per_month under [cost]." }
+    }
+    if read_prices(root) is .None {
+        fail ek.Fail { why: "a cost cap is set but model prices are not: add price_input_per_mtok and price_output_per_mtok to .ek/ek.toml" }
+    }
+    let s = spent(root, now)
+    if caps.per_day is .Some(cap) && s.today >= cap {
+        fail ek.Fail { why: "brake: spent ${usd(s.today)} USD today, cap is ${ek.number(cap)} USD (cap_per_day in .ek/policy.toml)" }
+    }
+    if caps.per_month is .Some(cap) && s.month >= cap {
+        fail ek.Fail { why: "brake: spent ${usd(s.month)} USD this month, cap is ${ek.number(cap)} USD (cap_per_month in .ek/policy.toml)" }
+    }
+}
+
+priv fn clean(s: str) -> str { s.replace(",", " ").replace("\n", " ") }
+
+/// Appends one call to the ledger and returns its cost, when known.
+pub fn record(root: str, purpose: str, model: str, usage: Usage, now: u64) -> Option<f64>
+    needs { std.sys.Fs } fails { ek.Fail }
+{
+    let path = std.path.join(root, ".ek/ledger.csv")
+    let cost = cost_of(usage, read_prices(root))
+    let head = if ek.exists(path) { "" } else { HEADER }
+    let amount: str = match cost { .Some(c) => std.text.fmt_f64_fixed(c, 6), .None => "" }
+    ek.append_text(path, "$head$now,${clean(purpose)},${clean(model)},${usage.input_tokens},${usage.output_tokens},$amount\n")?
+    cost
+}
+
+/// `ek cost`: what was spent against the caps.
+pub fn report(root: str, now: u64) needs { std.sys.Fs, std.sys.Stdio } fails { ek.Fail } {
+    if !ek.exists(std.path.join(root, ".ek")) {
+        fail ek.Fail { why: "no .ek/ here. Run 'ek init' first." }
+    }
+    let caps = read_caps(root)
+    let s = spent(root, now)
+    ek.say("Today:      ${usd(s.today)} USD (cap ${cap_text(caps.per_day)})")
+    ek.say("This month: ${usd(s.month)} USD (cap ${cap_text(caps.per_month)})")
+    ek.say("Calls this month: ${s.calls}")
+    if s.unknown > 0 {
+        ek.say("${s.unknown} call(s) with unknown cost: set prices in .ek/ek.toml.")
+    }
+}
+
+priv fn cap_text(cap: Option<f64>) -> str {
+    match cap { .Some(v) => "${ek.number(v)} USD", .None => "not set" }
+}

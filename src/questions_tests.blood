@@ -1,0 +1,55 @@
+namespace ek.questions
+
+test "ask numbers questions in order" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all(dir(ek.testing.ROOT))?
+        assert ask(ek.testing.ROOT, "human", "human", "Which framework?")? == "0001"
+        assert ask(ek.testing.ROOT, "interview", "owner", "What is the cost cap?")? == "0002"
+        let qs = load(ek.testing.ROOT)?
+        assert qs.len() == 2
+        assert qs[0].text == "Which framework?"
+        assert qs[1].asked_by == "interview"
+        assert qs[1].assignee == "owner"
+    }
+}
+
+test "an answer closes the question" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } {
+        std.sys.Fs.make_dir_all(dir(ek.testing.ROOT))?
+        let _ = ask(ek.testing.ROOT, "human", "human", "Which framework?")?
+        answer(ek.testing.ROOT, "1", "axum")?
+        let qs = load(ek.testing.ROOT)?
+        assert qs[0].status == "answered"
+        assert qs[0].answer == "axum"
+        assert ek.testing.failed(try answer(ek.testing.ROOT, "0001", "again"))
+    }
+}
+
+test "an answer can come from standard input" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all(dir(ek.testing.ROOT))?
+        let _ = ask(ek.testing.ROOT, "human", "human", "Which framework?")?
+        std.sys.Stdio.Capture.feed_text("axum\nignored\n")
+        answer(ek.testing.ROOT, "1", "")?
+        assert load(ek.testing.ROOT)?[0].answer == "axum"
+    }
+}
+
+test "an empty question is rejected" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all(dir(ek.testing.ROOT))?
+        assert ek.testing.failed(try ask(ek.testing.ROOT, "human", "human", "   "))
+    }
+}
+
+test "the list filters by assignee" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all(dir(ek.testing.ROOT))?
+        let _ = ask(ek.testing.ROOT, "loop", "finance", "Approve invoice?")?
+        let _ = ask(ek.testing.ROOT, "loop", "ops", "Schedule visit?")?
+        list(ek.testing.ROOT, false, .Some("finance"))?
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        assert out.contains("Approve invoice?")
+        assert !out.contains("Schedule visit?")
+    }
+}

@@ -4,7 +4,7 @@
 set -euo pipefail
 rt="$1"
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-ek="$here/target/release/ek"
+ek="$here/target/ek"
 
 "$rt" build -t ek-proxy:ci "$here"
 export EK_RUNTIME="$rt" EK_PROXY_IMAGE=ek-proxy:ci

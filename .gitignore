@@ -1,4 +1,6 @@
 /target
+/ek
+/ek.exe
 # Local secrets and machine config never enter the repo.
 .env
 *.local.toml

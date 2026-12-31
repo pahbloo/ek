@@ -1,0 +1,68 @@
+/// Planting the seed: the minimal harness that `ek init` writes into a repo.
+///
+/// The seed files live in `seed/` in this repository and are embedded in the
+/// binary (see `embed.blood`), so `ek` is a single file with nothing else to install.
+namespace ek.seed
+
+/// Every planted file: (destination relative to the repo root, contents).
+pub fn files() -> Vec<(str, str)> {
+    [
+        (".ek/goal.md", ek.seed_files.GOAL),
+        (".ek/checklist.md", ek.seed_files.CHECKLIST),
+        (".ek/policy.toml", ek.seed_files.POLICY),
+        (".ek/questions/README.md", ek.seed_files.QUESTIONS),
+        (".ek/journal/README.md", ek.seed_files.JOURNAL),
+        (".ek/journal/feed.md", "# Feed\n\n"),
+        (".ek/backlog/README.md", ek.seed_files.BACKLOG),
+        (".ek/loops/work.md", ek.seed_files.LOOP_WORK),
+    ]
+}
+
+priv fn config(spec: Option<str>) -> str {
+    let line: str = match spec {
+        .Some(s) => "spec = \"${s.replace("\\", "/")}\"",
+        .None => "# spec = \"path/to/spec.md\"",
+    }
+    """
+    # ek configuration for this repository. Not secret: versioned with the code.
+    # Secrets (API keys) never go here; ek reads them from the environment.
+    seed_version = "${ek.VERSION}"
+    $line
+
+    # Model prices in US dollars per million tokens, used for the cost ledger
+    # and the brake when the provider does not report the cost itself.
+    # price_input_per_mtok = 0.0
+    # price_output_per_mtok = 0.0
+
+    # Image for 'ek cage'. It must contain the agent you run in it.
+    # cage_image = "debian:stable-slim"
+
+    """
+}
+
+pub fn plant(root: str, spec: Option<str>) needs { std.sys.Fs, std.sys.Stdio } fails { ek.Fail } {
+    let dir = std.path.join(root, ".ek")
+    if ek.exists(dir) { fail ek.Fail { why: ".ek/ already exists; the seed is planted here." } }
+    if spec is .Some(s) && !is_file(std.path.join(root, s)) {
+        fail ek.Fail { why: "spec file '$s' not found" }
+    }
+    for (dest, contents) in files() { ek.write_text(std.path.join(root, dest), contents)? }
+    ek.write_text(std.path.join(dir, "ek.toml"), config(spec))?
+
+    let agents = std.path.join(root, "AGENTS.md")
+    if ek.exists(agents) {
+        ek.say("AGENTS.md already exists; left untouched. Merge .ek/AGENTS.seed.md by hand.")
+        ek.write_text(std.path.join(dir, "AGENTS.seed.md"), ek.seed_files.AGENTS)?
+    } else {
+        ek.write_text(agents, ek.seed_files.AGENTS)?
+    }
+    ek.say("Seed planted in .ek/")
+    ek.say("Next: write or review .ek/goal.md, then run 'ek questions'.")
+}
+
+/// Whether `path`, followed through symbolic links, is a file.
+priv fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    let st = std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File
+}

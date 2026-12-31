@@ -10,16 +10,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - run: cargo test
+      - uses: ./.github/actions/blood
+      - run: blood check
+      - run: blood lint
+      - run: blood test
+      - run: mkdir -p target && blood build -o target/ek
+        shell: bash
+      - run: target/ek version
+        shell: bash
 
   cage:
     needs: test
@@ -30,7 +32,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo build --release
+      - uses: ./.github/actions/blood
+      - run: mkdir -p target && blood build -o target/ek
       - run: tests/cage/check.sh ${{ matrix.runtime }}
 
+  tls:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/blood
+      - run: mkdir -p target && blood build -o target/ek
+      - run: tests/tls/check.sh

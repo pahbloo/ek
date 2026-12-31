@@ -1,0 +1,40 @@
+/// Reading JSON whose shape is not known: a missing member is just absent.
+namespace ek.json
+
+/// The value at the end of `path`, `None` as soon as one step is missing.
+pub fn at(v: std.json.Value, path: [str]) -> Option<std.json.Value> {
+    if path.len() == 0 { return .Some(v.clone()) }
+    if v.get_view(path[0]) is .Some(next) { at(next, path[1..]) } else { .None }
+}
+
+pub fn text(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(x) { x.as_str() } else { .None }
+}
+
+/// A whole number, `0` when missing.
+pub fn count(v: std.json.Value, key: str) -> u64 {
+    if v.get_view(key) is .Some(x) { x.as_u64() ?? 0 } else { 0 }
+}
+
+pub fn decimal(v: std.json.Value, key: str) -> Option<f64> {
+    if v.get_view(key) is .Some(x) { x.as_f64() } else { .None }
+}
+
+/// The object `v` with `key` set to `x`, in its old place or at the end.
+/// Anything but an object becomes an object with that one member.
+pub fn with(v: std.json.Value, key: str, x: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let done = false
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                if !done { out.push(key, x) }
+                done = true
+            } else {
+                out.push(keys[i], values[i])
+            }
+        }
+    }
+    if !done { out.push(key, x) }
+    out.finish()
+}
