@@ -13,7 +13,7 @@ fn dir(root: &Path) -> PathBuf {
     root.join(".ek").join("questions")
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -29,7 +29,7 @@ struct Question {
     text: String,
 }
 
-fn field<'a>(content: &'a str, name: &str) -> &'a str {
+pub(crate) fn field<'a>(content: &'a str, name: &str) -> &'a str {
     content
         .lines()
         .find_map(|l| l.strip_prefix(name).and_then(|r| r.strip_prefix(':')))
@@ -76,7 +76,7 @@ fn load_all(root: &Path) -> Result<Vec<Question>, String> {
     Ok(qs)
 }
 
-fn slug(text: &str) -> String {
+pub(crate) fn slug(text: &str) -> String {
     let s: String = text
         .to_lowercase()
         .chars()

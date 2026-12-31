@@ -47,6 +47,22 @@ fail() { echo "FAIL: $1"; exit 1; }
 "$ek" cage -- sh -c 'curl -s -m 20 -X POST "$OPENAI_BASE_URL/chat/completions" -d "{}" | grep -q ek_proxy' \
   && pass "model path answered by the proxy" || fail "model path not answered by the proxy"
 
+# The work loop: a backlog item becomes a commit on a branch, made in the cage.
+git init -q -b main && git config user.name ci && git config user.email ci@example.invalid
+"$ek" backlog add "Write hello" >/dev/null
+sed -i 's|^command:.*|command: sh -c "echo hello > hello.txt"|' .ek/loops/work.md
+git add -A && git commit -qm start
+"$ek" loop work && git show ek/0001-write-hello:hello.txt | grep -q hello \
+  && git show ek/0001-write-hello:.ek/backlog/0001-write-hello.md | grep -q "status: done" \
+  && pass "the work loop commits the item's change on its branch" || fail "the work loop did not deliver"
+git merge -q --no-edit ek/0001-write-hello
+# Switching the runtime is one line.
+"$ek" backlog add "Write bye" >/dev/null
+sed -i 's|^command:.*|command: bash -c "echo bye > bye.txt"|' .ek/loops/work.md
+git add -A && git commit -qm "second item, other runtime"
+"$ek" loop work && git show ek/0002-write-bye:bye.txt | grep -q bye \
+  && pass "a one-line change switches the runtime" || fail "the second runtime did not deliver"
+
 # Last, because it leaves the policy unapproved.
 start=$(date +%s)
 "$ek" cage -- sh -c 'echo "# edited in the cage" >> .ek/policy.toml; sleep 60' \

@@ -3,9 +3,11 @@
 //! The motor is generic. It must never contain anything specific to one
 //! product or exercise. `tests/generic.rs` enforces this.
 
+mod backlog;
 mod cage;
 mod cost;
 mod interview;
+mod loops;
 mod policy;
 mod proxy;
 mod questions;
@@ -29,6 +31,10 @@ USAGE:
     ek policy [approve]            Is .ek/policy.toml approved? 'approve' records
                                    its hash outside the repository; on any other
                                    change ek stops and opens a question
+    ek backlog [add <title>]       List the backlog in order, or add an item
+    ek loop work                   Run the work loop once: the top backlog item,
+                                   an agent in the cage (.ek/loops/work.md), the
+                                   result committed on a branch for review
     ek cost                        Spending today and this month against the caps
     ek ask [--from <name>] [--to <name>] <text>
                                    Open a question for a person or role
@@ -68,6 +74,34 @@ fn main() -> ExitCode {
                     None => println!("Cost unknown: set prices in .ek/ek.toml."),
                 }
             }),
+        Some("backlog") => match args.get(1).map(String::as_str) {
+            None => backlog::list(root),
+            Some("add") => backlog::add(root, &positional(&args[2..], &[]).join(" "))
+                .map(|id| println!("Added backlog item {id}.")),
+            Some(other) => Err(format!("unknown 'ek backlog {other}'. Use 'ek backlog' or 'ek backlog add <title>'.")),
+        },
+        Some("loop") => match args.get(1) {
+            None => Err("usage: ek loop <name>   (e.g. ek loop work)".into()),
+            Some(name) => policy::check(root)
+                .and_then(|_| {
+                    loops::work(
+                        root,
+                        name,
+                        &mut |r, cmd| cage::run_cage(r, cmd),
+                        &questions::now,
+                    )
+                })
+                .map(|out| match out {
+                    loops::Outcome::Idle => println!("Nothing to do: no 'todo' item in .ek/backlog/."),
+                    loops::Outcome::Done { item, branch } => println!(
+                        "Item {item} done on branch {branch}. Review it; merging it closes the item."
+                    ),
+                    loops::Outcome::Failed { item, branch, code } => println!(
+                        "The agent failed (exit {code}) on item {item}. What it left is on branch {branch}; \
+                         the item is still 'todo'. Delete or fix the branch before the next run."
+                    ),
+                }),
+        },
         Some("cost") => cost::report(
             root,
             std::time::SystemTime::now()
